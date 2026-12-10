@@ -1,13 +1,13 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **1 — Foundation, tests and verifier**
+Current phase: **2 — Timetable solvers and clash handling**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
 | # | Phase | Owner agents | Status |
 |---|---|---|---|
 | 0 | Plan, decisions, signatures | lead | done (defaults accepted) |
-| 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | not started |
+| 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | done, 78 tests green |
 | 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | not started |
 | 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | not started |
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | not started |
@@ -147,7 +147,14 @@ Phase 0: PROGRESS.md (new).
 Phase 1 (in progress): core/models.py, core/sessions.py (lead), requirements.txt, .streamlit/config.toml, .gitignore. Kit files copied in: CLAUDE.md, PHASE_PROMPTS.md, docs/SPEC.md, .claude/agents/*.md.
 
 ## Test status
-No code yet.
+After Phase 1: `pytest -q` -> 78 passed (sessions 21, validate_input 24, verifier 33).
+
+## Phase 1 notes (handoff)
+- validate_input: `validate_all(files)` with files = {"buildings","rooms","blocked","courses","students": source, "attendance": {code: source}}; returns (ExamInputs, []) or (None, errors). Also validate_courses_table(df), validate_timetable_upload(source, file_name, course_codes=None) (CSV or this app's xlsx), csv_templates() -> {file_name: bytes}.
+- generator: generate_dataset(n, seed, kind) -> dict of DataFrames + "settings"; dataset_to_inputs(dataset) -> (ExamInputs, TimetableSettings) (raises ValueError if invalid); write_sample_data(); load_sample_data() -> (ExamInputs, TimetableSettings); settings_from_dict(d). Feasible data groups courses into programmes (~6 courses), window 09:00-18:00, wait 30 -> 3 sessions/day.
+- sample_data/: 60 students, 6 courses, 3 rooms (81 seats, 20 accessible), 4 days.
+- verifier: verify_timetable(raw, timetable, skipped=()) also works with settings=None (skips T2; T4 only overlap + 2/day). verify_seating(raw, timetable, seating, gap). Unreadable rows -> T2/S2. Imports only stdlib.
+- Known simplifications: duplicate blocked seats are de-duplicated silently; no "student with no courses" warning.
 
 ## Open questions
 None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole project at the end (no GitHub).
