@@ -7,3 +7,7 @@ primaryColor = "#1F4E79"
 backgroundColor = "#FFFFFF"
 secondaryBackgroundColor = "#F3F6FA"
 textColor = "#1C2833"
+
+[browser]
+# No internet at run time (TECH): never send usage statistics.
+gatherUsageStats = false

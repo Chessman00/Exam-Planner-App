@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **5 — Excel export and Streamlit UI**
+Current phase: **6 — Benchmark and README**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -11,7 +11,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 | 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | done, 136 tests green |
 | 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | done, 166 tests green |
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | done, 188 tests green |
-| 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | not started |
+| 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | done, 223 tests green + browser check |
 | 6 | Benchmark + README | core-builder | not started |
 | 7 | Independent audit + fixes | verifier-auditor, owners | not started |
 
@@ -179,3 +179,10 @@ None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole pr
 - core/seating_ga.py `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None)`: one GA per session, one shared deadline and one rng (S7). Gene per room = index into options [empty, (single course | pair) x best STARTS_PER_ROOM=2 start rows]. Decode = fixed room order + greedy fill with S6 reserve (fill_counts/available_in_room/apply_plan); materialise_session places students. Fitness = (unseated + flagged without accessible place, rooms used). Repair = up to REPAIR_ROOMS=3 unused rooms get a single-course option for the course with most waiting students (accessible room: most flagged waiting). A session stops at 0 hard (no soft goal in the spec). MAX_GENERATIONS applies per session; the callback's generation counts within the current session (0 = first population), so it never exceeds 500; stats["generations"] is the run total, stats["session_generations"] the per-session list. A failing session -> search_limit naming "YYYY-MM-DD HH:MM", nothing released. stats also has rooms_used, seats_used, seat_utilisation, sessions, best_violations, best_cost (rooms used of the last session searched), stopped_by in all_sessions_seated / pre_check / time_limit / max_generations.
 - Timings (generate_dataset(500, seed 42), 30 s limit): scheduler GA verified in ~7.6 s (34 generations, cost 505 vs MRV+FC 504); seating GA on the MRV+FC timetable verified in ~0.07 s (every session solved in its first population). With rooms removed until MRV+FC barely fits, the seating GA needs a few generations per session; with repair disabled it can fail, so the repair step matters on tight data.
 - After Phase 4: `pytest -q` -> 188 passed (test_ga.py 22 tests, ~16 s).
+
+## Phase 5 notes (handoff)
+- core/excel_export.py: timetable_xlsx, seating_xlsx, run_report_txt, human_method_name, human_outcome.
+- UI: app.py, pages/1_Timetable_Scheduler.py, pages/2_Seating_Arrangement.py, pages/3_User_Guide.py, core/theme.py (THEME, inject_css, render_sidebar, render_header, render_stepper, severity_badge, downloads_card, step_intro, show_errors, show_looks_good, show_readiness, show_help_example, nav_buttons, format_size), core/user_guide.py (all text), core/ui_helpers.py (load_sample_into_state + small converters).
+- Template download buttons sit above each upload form (download_button is not allowed inside st.form).
+- Lead browser check (headless Chrome via Playwright, 1280 px and 400 px): all four pages render without exceptions; step 4 CSV upload with a duplicate roll shows the INVALID_INPUT_MESSAGE + error table, valid files show "Looks good"; timetable GA run reaches step 7 verified with timetable.xlsx/run_report.txt/templates; seating MRV run reaches step 7 verified with seating.xlsx.
+- .streamlit/config.toml sets gatherUsageStats=false (no internet at run time).
