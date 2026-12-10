@@ -18,7 +18,9 @@ ones (elitism). Over the generations the population gets better.
                  pair of exams whose session indices differ by less than 2
            + T5 problems: for each session, 1 if the students exceed the campus seats,
                  1 if the flagged students exceed the accessible seats, 1 if there are
-                 more courses than 2 x rooms (D3, a necessary condition only)
+                 more courses than 2 x rooms, 1 if there are more courses with a
+                 flagged student than 2 x accessible rooms (D3, D24; a necessary
+                 condition only)
       soft = T6 cost: alpha * exam days used + beta * students with two exams on one
                  day or on calendar-adjacent dates (D2)
 
@@ -33,8 +35,9 @@ import time as clock
 from core.models import (OUTCOME_SEARCH_LIMIT, OUTCOME_VERIFIED, SolverResult,
                          timetable_to_dicts, to_raw_inputs)
 from core.scheduler_backtracking import (added_cost, build_context, build_entries,
-                                         impossible_before_search, new_assignment, place,
-                                         reason, student_is_affected, unplace)
+                                         has_flagged, impossible_before_search,
+                                         new_assignment, place, reason,
+                                         student_is_affected, unplace)
 from core.verifier import verify_timetable
 
 # GA settings fixed by the spec (ALGORITHMS).
@@ -82,17 +85,19 @@ def build_ga_context(inputs, settings):
 # ===========================================================================
 
 def slot_problems(genes, ctx):
-    """T5 (D3): count the overfull sessions and remember the courses in them.
+    """T5 (D3, D24): count the overfull sessions and remember the courses in them.
 
     Output: (number of problems, set of course positions involved).
     """
     load = {}
     flagged = {}
+    flagged_courses = {}
     members = {}
     for k, slot in enumerate(genes):
         code = ctx["courses"][k]
         load[slot] = load.get(slot, 0) + ctx["size"][code]
         flagged[slot] = flagged.get(slot, 0) + ctx["flagged"][code]
+        flagged_courses[slot] = flagged_courses.get(slot, 0) + has_flagged(code, ctx)
         members.setdefault(slot, []).append(k)
     problems = 0
     bad = set()
@@ -104,6 +109,9 @@ def slot_problems(genes, ctx):
             broken += 1           # T5/S6: not enough accessible seats
         if len(courses_here) > ctx["max_courses"]:
             broken += 1           # T5/S3: at most two courses per room
+        if flagged_courses[slot] > ctx["max_flagged_courses"]:
+            broken += 1           # T5/D24: flagged students only fit in accessible
+                                  # rooms, and each holds at most two courses (S3)
         if broken:
             problems += broken
             bad.update(courses_here)
@@ -230,6 +238,9 @@ def slot_conflicts(course, slot, assignment, ctx):
         problems += 1
     if assignment["count"].get(slot, 0) + 1 > ctx["max_courses"]:
         problems += 1
+    if (assignment["flagged_courses"].get(slot, 0) + has_flagged(course, ctx)
+            > ctx["max_flagged_courses"]):
+        problems += 1                         # T5/D24: too many flagged courses
     for roll in ctx["students_of"][course]:
         days = assignment["student_days"].get(roll)
         if not days:

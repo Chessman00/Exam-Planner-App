@@ -317,7 +317,11 @@ def session_problem(state, ctx):
     These are true for every possible seating, not just ours:
       - more students than the best seat count of all rooms together (S2-S4, D3);
       - more flagged students than the best seat count of accessible rooms (S6);
-      - more courses than 2 x rooms (S3: at most two courses per room).
+      - more courses than 2 x rooms (S3: at most two courses per room);
+      - D24: more courses with a flagged student than 2 x accessible rooms. Each such
+        course needs at least one place in an accessible room (S6), and an accessible
+        room holds at most two courses (S3), so this many courses can never all get
+        their accessible places.
     """
     students = total_remaining(state)
     seats = sum(info["best"] for info in ctx["rooms"])
@@ -333,7 +337,21 @@ def session_problem(state, ctx):
     if courses > 2 * len(ctx["rooms"]):
         return ("S3", "This session has %d courses but %d rooms can hold at most %d "
                       "(two per room)." % (courses, len(ctx["rooms"]), 2 * len(ctx["rooms"])))
+    flagged_courses = count_flagged_courses(state)
+    accessible_rooms = sum(1 for info in ctx["rooms"] if info["accessible"])
+    if flagged_courses > 2 * accessible_rooms:
+        return ("S6", "This session has %d courses with students who need an accessible "
+                      "ground-floor seat, but the %d accessible room(s) can hold at most %d "
+                      "courses (two per room, S3), so not every flagged student can get an "
+                      "accessible seat (D24)." % (flagged_courses, accessible_rooms,
+                                                  2 * accessible_rooms))
     return None
+
+
+def count_flagged_courses(state):
+    """D24: courses that still have flagged students without an accessible place.
+    Each of them needs a room plan in some accessible room that is still free."""
+    return sum(1 for code in state["courses"] if flagged_need(state, code) > 0)
 
 
 # ===========================================================================
@@ -426,26 +444,33 @@ def forward_check(state, unassigned, ctx):
     """Forward checking after a choice: can the rooms still free possibly finish the job?
 
     In plain words: before going deeper, look ahead and stop at once if the remaining
-    rooms obviously cannot seat the remaining students. Three checks:
+    rooms obviously cannot seat the remaining students. Four checks:
       - students still waiting <= best capacity of the free rooms (S2);
       - flagged students still needing an accessible place <= best capacity of the free
         accessible rooms (S6);
-      - courses still waiting <= 2 x free rooms (S3).
+      - courses still waiting <= 2 x free rooms (S3);
+      - courses whose flagged students still need an accessible place <= 2 x free
+        accessible rooms (D24: rooms already planned are fixed, so these courses can
+        only get their places in the free accessible rooms, at most two per room, S3).
     Returns True if the branch may still work.
     """
     if total_remaining(state) == 0:
         return True
     free_seats = 0
     free_accessible = 0
+    free_accessible_rooms = 0
     for index in unassigned:
         info = ctx["rooms"][index]
         free_seats += info["best"]
         if info["accessible"]:
             free_accessible += info["best"]
+            free_accessible_rooms += 1
     if total_remaining(state) > free_seats:
         return False
     need = sum(flagged_need(state, code) for code in state["courses"])
     if need > free_accessible:
+        return False
+    if count_flagged_courses(state) > 2 * free_accessible_rooms:
         return False
     waiting = sum(1 for code in state["courses"] if state["remaining"][code] > 0)
     return waiting <= 2 * len(unassigned)

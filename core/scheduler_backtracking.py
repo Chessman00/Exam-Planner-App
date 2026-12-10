@@ -5,8 +5,9 @@ The problem as a CSP (constraint satisfaction problem):
   - values    : the slots (date, session_index) of the exam period (T2, D1)
   - hard rules: T4 (a student sits at most 2 exams a day, with at least one full
                 session between them, so same-day session indices differ by >= 2)
-                T5 (each session fits the campus seats, the accessible seats and
-                at most 2 courses per room - a necessary condition only, D3)
+                T5 (each session fits the campus seats, the accessible seats,
+                at most 2 courses per room, and at most 2 courses with flagged
+                students per accessible room - a necessary condition only, D3, D24)
   - soft goal : T6 cost = alpha * exam days used + beta * students with two exams on
                 one day or on calendar-adjacent dates (each student counted once, D2)
 
@@ -28,7 +29,8 @@ from datetime import timedelta
 
 from core.models import (OUTCOME_PROVEN_INFEASIBLE, OUTCOME_SEARCH_LIMIT, OUTCOME_VERIFIED,
                          SolverResult, TimetableEntry, timetable_to_dicts, to_raw_inputs)
-from core.sessions import all_sessions, campus_capacity, exam_end, session_start
+from core.sessions import (all_sessions, campus_capacity, exam_end, is_accessible_room,
+                           session_start)
 from core.verifier import verify_timetable
 
 ONE_DAY = timedelta(days=1)
@@ -59,6 +61,7 @@ def build_context(inputs, settings):
       slots          every (date, session_index), in date then index order (T2)
       slot_order     {slot: position in that order} (used to break ties)
       total_seats, accessible_seats, max_courses   the per-session limits of T5 (D3)
+      max_flagged_courses  the D24 limit: 2 x accessible rooms
       alpha, beta    the T6 weights
     """
     courses = sorted(course.course_code for course in inputs.courses)
@@ -102,9 +105,26 @@ def build_context(inputs, settings):
         "total_seats": capacity["total_seats"],
         "accessible_seats": capacity["accessible_seats"],
         "max_courses": 2 * capacity["room_count"],
+        "max_flagged_courses": 2 * count_accessible_rooms(inputs),
         "alpha": settings.alpha,
         "beta": settings.beta,
     }
+
+
+def count_accessible_rooms(inputs):
+    """S6/D24: how many rooms may hold flagged students (floor 0, ramp + medical help)."""
+    count = 0
+    for room in inputs.rooms:
+        if is_accessible_room(room, inputs.buildings):
+            count += 1
+    return count
+
+
+def has_flagged(course, ctx):
+    """D24: 1 if the course has at least one flagged student (S6), else 0."""
+    if ctx["flagged"].get(course, 0) > 0:
+        return 1
+    return 0
 
 
 def find_neighbours(courses, students_of):
@@ -140,13 +160,14 @@ def new_assignment():
       load          {slot: students in that session}             (T5)
       flagged       {slot: flagged students in that session}     (T5, S6)
       count         {slot: courses in that session}              (T5, 2 per room)
+      flagged_courses {slot: courses with a flagged student}     (T5, D24)
       student_days  {roll: {date: list of session positions}}    (T4, T6)
       day_count     {date: courses on that date}                 (T6 exam days used)
       affected      set of students with two exams on one day or on adjacent dates (T6)
     A "position" is the session index. The clash module also places exams that start
     off the session grid; their position is a fraction (see core/clash.py).
     """
-    return {"slot_of": {}, "load": {}, "flagged": {}, "count": {},
+    return {"slot_of": {}, "load": {}, "flagged": {}, "count": {}, "flagged_courses": {},
             "student_days": {}, "day_count": {}, "affected": set()}
 
 
@@ -170,6 +191,8 @@ def place(course, slot, assignment, ctx):
     assignment["load"][slot] = assignment["load"].get(slot, 0) + ctx["size"].get(course, 0)
     assignment["flagged"][slot] = assignment["flagged"].get(slot, 0) + ctx["flagged"].get(course, 0)
     assignment["count"][slot] = assignment["count"].get(slot, 0) + 1
+    assignment["flagged_courses"][slot] = (assignment["flagged_courses"].get(slot, 0)
+                                           + has_flagged(course, ctx))
     assignment["day_count"][day] = assignment["day_count"].get(day, 0) + 1
     for roll in ctx["students_of"].get(course, []):
         days = assignment["student_days"].setdefault(roll, {})
@@ -185,6 +208,7 @@ def unplace(course, assignment, ctx):
     assignment["load"][slot] -= ctx["size"][course]
     assignment["flagged"][slot] -= ctx["flagged"][course]
     assignment["count"][slot] -= 1
+    assignment["flagged_courses"][slot] -= has_flagged(course, ctx)
     assignment["day_count"][day] -= 1
     if assignment["day_count"][day] == 0:
         del assignment["day_count"][day]
@@ -204,16 +228,21 @@ def unplace(course, assignment, ctx):
 # ===========================================================================
 
 def capacity_is_ok(course, slot, assignment, ctx):
-    """T5 (D3): would the session still fit the campus with `course` added?
+    """T5 (D3, D24): would the session still fit the campus with `course` added?
 
-    Three necessary conditions: students <= usable seats, flagged students <= accessible
-    seats, courses <= 2 x rooms (a room holds at most 2 courses, S3).
+    Four necessary conditions: students <= usable seats, flagged students <= accessible
+    seats, courses <= 2 x rooms (a room holds at most 2 courses, S3), and courses with
+    a flagged student <= 2 x accessible rooms (D24: every flagged student must sit in an
+    accessible room, S6, and each of those rooms also holds at most 2 courses, S3).
     """
     if assignment["load"].get(slot, 0) + ctx["size"].get(course, 0) > ctx["total_seats"]:
         return False
     if assignment["flagged"].get(slot, 0) + ctx["flagged"].get(course, 0) > ctx["accessible_seats"]:
         return False
     if assignment["count"].get(slot, 0) + 1 > ctx["max_courses"]:
+        return False
+    if (assignment["flagged_courses"].get(slot, 0) + has_flagged(course, ctx)
+            > ctx["max_flagged_courses"]):
         return False
     return True
 
@@ -408,7 +437,10 @@ def impossible_before_search(ctx):
     """Quick proofs of infeasibility that need no search (sound, so they may return
     "proven_infeasible"):
       - T2: the daily window fits no session, so there are no slots at all;
-      - T5: a course is bigger than the campus on its own (seats, accessible seats).
+      - T5: a course is bigger than the campus on its own (seats, accessible seats);
+      - T5/D24: flagged students exist but no room is accessible, or there are more
+        courses with flagged students than all sessions can hold (2 per accessible
+        room per session, because a room holds at most 2 courses, S3).
     Returns a reason dict, or None if nothing is wrong yet.
     """
     if ctx["courses"] and not ctx["slots"]:
@@ -424,6 +456,16 @@ def impossible_before_search(ctx):
                                                     ctx["accessible_seats"]))
     if ctx["courses"] and ctx["max_courses"] == 0:
         return reason("T5", "There are no rooms, so no exam can be seated.")
+    flagged_courses = sum(has_flagged(code, ctx) for code in ctx["courses"])
+    if flagged_courses > 0 and ctx["max_flagged_courses"] == 0:
+        return reason("T5", "%d course(s) have students who need an accessible ground-floor "
+                            "seat but no room is accessible (D24, S6)." % flagged_courses)
+    if flagged_courses > len(ctx["slots"]) * ctx["max_flagged_courses"]:
+        return reason("T5", "%d courses have students who need an accessible seat, but %d "
+                            "sessions x %d accessible room(s) x 2 courses hold at most %d "
+                            "(D24, S6)." % (flagged_courses, len(ctx["slots"]),
+                                            ctx["max_flagged_courses"] // 2,
+                                            len(ctx["slots"]) * ctx["max_flagged_courses"]))
     return None
 
 
@@ -569,7 +611,10 @@ def forward_check(course, slot, assignment, domains, unassigned, ctx):
       - neighbours (shared students, T4): every slot on the same date is re-checked; if
         a shared student now has 2 exams that day, the whole day disappears, and slots
         too close to the new exam disappear too;
-      - every other course: the chosen slot is re-checked for capacity (T5).
+      - every other course: the chosen slot is re-checked for capacity (T5: seats,
+        accessible seats, courses per room, and - D24 - courses with flagged students
+        per accessible room, so a session whose accessible rooms are full of
+        flagged courses is crossed out for every other course with a flagged student).
     Crossed-out slots are written down in `removed` so the caller can put them back
     when it backtracks. Returns (ok, removed); ok is False when some waiting course has
     no slot left (a "wipe-out"), which means this choice cannot lead to a timetable.

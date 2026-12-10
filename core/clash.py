@@ -18,8 +18,8 @@ from fractions import Fraction
 
 from core.models import TimetableEntry
 from core.scheduler_backtracking import build_context, new_assignment, place, slot_is_consistent
-from core.sessions import (campus_capacity, exam_end, longest_duration, session_start,
-                           sessions_per_day, time_to_minutes)
+from core.sessions import (campus_capacity, exam_end, is_accessible_room, longest_duration,
+                           session_start, sessions_per_day, time_to_minutes)
 
 
 # ===========================================================================
@@ -220,9 +220,11 @@ def short_list(rolls, limit=5):
 
 
 def t5_problems(timetable, settings, inputs, ctx):
-    """T5 (D3): each session fits the campus: students <= usable seats, flagged
-    students <= accessible seats, courses <= 2 x rooms. Every course of a session that
-    does not fit is reported. (Necessary condition only; seating is the final judge.)"""
+    """T5 (D3, D24): each session fits the campus: students <= usable seats, flagged
+    students <= accessible seats, courses <= 2 x rooms, and courses with a flagged
+    student <= 2 x accessible rooms (flagged students sit only in accessible rooms, S6,
+    and a room holds at most 2 courses, S3). Every course of a session that does not fit
+    is reported. (Necessary condition only; seating is the final judge.)"""
     sessions = {}
     for entry in timetable:
         key = (entry.date, entry.start)
@@ -232,6 +234,7 @@ def t5_problems(timetable, settings, inputs, ctx):
         codes = sessions[(day, start)]
         students = sum(ctx["size"].get(code, 0) for code in codes)
         flagged = sum(ctx["flagged"].get(code, 0) for code in codes)
+        flagged_courses = sum(1 for code in set(codes) if ctx["flagged"].get(code, 0) > 0)
         label = "%s %s" % (day.isoformat(), hhmm(start))
         details = []
         if students > ctx["total_seats"]:
@@ -244,6 +247,12 @@ def t5_problems(timetable, settings, inputs, ctx):
         if len(codes) > ctx["max_courses"]:
             details.append("The session %s has %d courses but the rooms can hold at most "
                            "%d." % (label, len(codes), ctx["max_courses"]))
+        if flagged_courses > ctx["max_flagged_courses"]:
+            details.append("The session %s has %d courses with students who need an "
+                           "accessible ground-floor seat, but the %d accessible room(s) "
+                           "hold at most %d courses (2 per room, D24)."
+                           % (label, flagged_courses, ctx["max_flagged_courses"] // 2,
+                              ctx["max_flagged_courses"]))
         for detail in details:
             for code in sorted(set(codes)):
                 problems.append((code, "T5", detail))
@@ -332,7 +341,9 @@ def timetable_readiness(inputs, settings):
       - T2: the daily window fits no session;
       - T5: a course has more students than the campus seats, or more flagged students
             than accessible seats; all exams together need more seats or room places
-            than all sessions together offer;
+            than all sessions together offer; there are flagged students but no
+            accessible room, or more courses with flagged students than all sessions
+            can hold (2 per accessible room per session, D24);
       - T4: a student takes more courses than the dates can hold (2 a day at most, and
             only 1 a day when a day has fewer than 3 sessions).
     Warnings point at tight spots that may make the search slow or fail.
@@ -384,6 +395,7 @@ def timetable_readiness(inputs, settings):
         items.append(message("error", "T5", (
             "There are %d courses but the sessions can hold at most %d (2 per room per "
             "session)." % (len(ctx["courses"]), n_slots * ctx["max_courses"]))))
+    items += flagged_course_messages(ctx, n_slots)
 
     items += student_load_messages(ctx, per_day, n_dates)
 
@@ -393,6 +405,28 @@ def timetable_readiness(inputs, settings):
             "seat %d students (%d accessible)."
             % (n_dates, per_day, n_slots, len(ctx["courses"]), seats, access))))
     return items
+
+
+def flagged_course_messages(ctx, n_slots):
+    """T5/D24: flagged students sit only in accessible rooms (S6) and a room holds at
+    most 2 courses (S3), so each session can host at most 2 x accessible rooms courses
+    that have a flagged student. Errors when no accessible room exists at all, or when
+    all sessions together cannot host every such course."""
+    flagged_codes = [code for code in ctx["courses"] if ctx["flagged"][code] > 0]
+    rooms = ctx["max_flagged_courses"] // 2
+    if flagged_codes and rooms == 0:
+        return [message("error", "T5", (
+            "%d course(s) (%s) have students who need an accessible ground-floor seat, "
+            "but no room is accessible (floor 0 in a building with a ramp and medical "
+            "help). Add such a room." % (len(flagged_codes), short_list(flagged_codes))))]
+    limit = n_slots * ctx["max_flagged_courses"]
+    if n_slots and len(flagged_codes) > limit:
+        return [message("error", "T5", (
+            "%d courses have students who need an accessible ground-floor seat, but %d "
+            "sessions x %d accessible room(s) x 2 courses hold at most %d (D24). Add "
+            "accessible rooms, dates or a longer day."
+            % (len(flagged_codes), n_slots, rooms, limit)))]
+    return []
 
 
 def student_load_messages(ctx, per_day, n_dates):
@@ -436,7 +470,8 @@ def seating_readiness(inputs, timetable, gap=1):
       - S1: two different sessions on one date must not overlap in time (the rooms
             would be double-booked);
       - S2/S6: per session, enrolment <= best usable seats at this gap, flagged
-            students <= accessible seats, courses <= 2 x rooms (S3).
+            students <= accessible seats, courses <= 2 x rooms (S3), and courses with
+            a flagged student <= 2 x accessible rooms (D24).
     Output: list of {"level", "rule", "message"}; an "ok" line when nothing blocks.
     """
     items = []
@@ -553,6 +588,8 @@ def seating_capacity_messages(inputs, timetable, gap):
     the seating solver and verifier decide the rest.
     """
     capacity = campus_capacity(inputs, gap=gap)
+    accessible_rooms = sum(1 for room in inputs.rooms
+                           if is_accessible_room(room, inputs.buildings))
     flagged_rolls = set(s.roll_no for s in inputs.students if s.requires_accessible_ground_floor)
     items = []
     sessions = seating_sessions(timetable)
@@ -560,10 +597,14 @@ def seating_capacity_messages(inputs, timetable, gap):
         codes = sessions[(day, start)]["courses"]
         students = 0
         flagged = 0
+        flagged_codes = set()
         for code in codes:
             rolls = set(inputs.attendance.get(code, []))
             students += len(rolls)
             flagged += len(rolls & flagged_rolls)
+            if rolls & flagged_rolls:
+                flagged_codes.add(code)
+        flagged_courses = len(flagged_codes)
         label = "%s %s" % (day.isoformat(), hhmm(start))
         if students > capacity["total_seats"]:
             items.append(message("error", "S2", (
@@ -583,4 +624,10 @@ def seating_capacity_messages(inputs, timetable, gap):
             items.append(message("error", "S3", (
                 "Session %s has %d courses but %d rooms can hold at most %d (2 per room)."
                 % (label, len(codes), capacity["room_count"], 2 * capacity["room_count"]))))
+        if flagged_courses > 2 * accessible_rooms:
+            items.append(message("error", "S6", (
+                "Session %s has %d courses with students who need an accessible "
+                "ground-floor seat, but %d accessible room(s) can hold at most %d of them "
+                "(2 courses per room, D24)." % (label, flagged_courses, accessible_rooms,
+                                                2 * accessible_rooms))))
     return items
