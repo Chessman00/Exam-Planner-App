@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **2 — Timetable solvers and clash handling**
+Current phase: **3 — Seating solvers**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -8,7 +8,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 |---|---|---|---|
 | 0 | Plan, decisions, signatures | lead | done (defaults accepted) |
 | 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | done, 78 tests green |
-| 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | not started |
+| 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | done, 136 tests green |
 | 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | not started |
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | not started |
 | 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | not started |
@@ -101,7 +101,7 @@ D8 day sheets named YYYY-MM-DD.
 - `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None) -> SolverResult`
 
 ### core/clash.py (T7)
-- `find_clashes(inputs, settings, timetable: list[TimetableEntry]) -> list[dict]` — `{"course_code", "rule", "detail", "valid_slots": list[tuple[date, int]]}`.
+- `find_clashes(inputs, settings, timetable: list[TimetableEntry], skipped=()) -> list[dict]` — `{"course_code", "rule", "detail", "valid_slots": list[tuple[date, int]]}`.
 - `apply_choice(inputs, settings, timetable, skipped: list[str], course_code: str, choice: tuple[date, int] | str) -> tuple[list[TimetableEntry], list[str]]` — move (sets pinned=True) or `"skip"`; returns NEW timetable and skipped list, never mutates.
 - `timetable_readiness(inputs, settings) -> list[dict]` — step 5 of the scheduler: `{"level": "error"|"warning"|"ok", "rule", "message"}`; errors block Next.
 - `seating_readiness(inputs, timetable, gap=1) -> list[dict]` — step 5 of seating (D19 checks + per-session capacity with the chosen gap).
@@ -148,6 +148,7 @@ Phase 1 (in progress): core/models.py, core/sessions.py (lead), requirements.txt
 
 ## Test status
 After Phase 1: `pytest -q` -> 78 passed (sessions 21, validate_input 24, verifier 33).
+After Phase 2: 136 passed.
 
 ## Phase 1 notes (handoff)
 - validate_input: `validate_all(files)` with files = {"buildings","rooms","blocked","courses","students": source, "attendance": {code: source}}; returns (ExamInputs, []) or (None, errors). Also validate_courses_table(df), validate_timetable_upload(source, file_name, course_codes=None) (CSV or this app's xlsx), csv_templates() -> {file_name: bytes}.
@@ -158,3 +159,9 @@ After Phase 1: `pytest -q` -> 78 passed (sessions 21, validate_input 24, verifie
 
 ## Open questions
 None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole project at the end (no GitHub).
+
+## Phase 2 notes (handoff)
+- scheduler_backtracking: build_context, place/unplace bookkeeping, slot_is_consistent (T4, T5), timetable_cost (T6), build_entries (D9), make_result (always verifies). A quick pre-search check returns proven_infeasible when the window fits no session or one course alone exceeds total/accessible seats (sound proof). stats: nodes, best_cost, exhausted, solutions_found, first_solution_seconds.
+- clash: find_clashes(inputs, settings, timetable, skipped=()), apply_choice(inputs, settings, timetable, skipped, course_code, choice), timetable_readiness(inputs, settings), seating_readiness(inputs, timetable, gap=1). Cross-checked against verify_timetable on 600 random timetables.
+- Lead fixed one test (test_scheduler.py T2 start test) that assumed all_sessions returned Session objects; test_sessions.py (and PROGRESS) define (date, index) tuples. The assertion itself is unchanged.
+- Known issue -> Phase 3 fix (lead decision, refines D16): on generated data MRV+FC's branch-and-bound cannot prove optimality and runs to the time limit. Add a patience rule: stop improving once no better timetable has been found for 5 seconds (stats["stopped_by"] = "exhausted" | "patience" | "time_limit").
