@@ -199,3 +199,84 @@ SKIP_OPTION = "Skip this exam"
 
 BADGE_HELP = ("Red badge: a hard rule is broken. Amber badge: a soft cost or tight spot. "
               "Blue badge: information. The code (T1-T7, S1-S7) is explained in the glossary.")
+
+# ---------------------------------------------------------------------------
+# Messages and card texts used by app.py and the pages (G8). Strings with %d / %s are
+# filled in with the % operator by the caller.
+# ---------------------------------------------------------------------------
+
+HELP["seat_day"] = ("Choose the exam day whose seating you want to preview.", "Example: 2027-01-12")
+
+SAMPLE_BUTTON_HELP = "Fills both tools with a ready demo."
+SAMPLE_SPINNER = "Loading the demo…"
+HOME_SAMPLE_TITLE = "Try it without any files"
+HOME_SAMPLE_CAPTION = "Loads a demo of 60 students, 6 courses and 3 rooms into both tools."
+HOME_SAMPLE_HELP = "Fills both tools with a ready demo so you can try every step."
+HOME_SAMPLE_SPINNER = "Loading the demo and preparing a timetable for the seating tool…"
+HOME_SAMPLE_DONE = "Sample data loaded into both tools."
+HOME_SAMPLE_ALREADY = "Sample data is loaded in both tools."
+HOME_TOOL_CARDS = {
+    "timetable": ("&#128197;", "Timetable Scheduler",
+                  "Place every course in one session, keep each student's load fair and fix clashes "
+                  "before they happen."),
+    "seating": ("&#129681;", "Seating Arrangement",
+                "Seat every student for every session, with empty rows, A-Z order and accessible "
+                "seats first."),
+}
+
+MSG = {
+    # shared
+    "fix_red": "Fix the red items before generating. Use Back to change the inputs.",
+    "ready_timetable": "You can generate a timetable.",
+    "ready_seating": "You can generate the seating.",
+    "no_new_files": "No new files were uploaded, so the data already loaded is kept.",
+    "no_new_campus": "No new files were uploaded, so the campus already loaded is kept.",
+    "no_new_people": "No new files were uploaded, so the students already loaded are kept.",
+    "file_missing": "The file is missing.",
+    "upload_file_fix": "Upload %s.",
+    # timetable page
+    "tt_last_before_first": "The last day is before the first day. Pick a last day on or after the first day.",
+    "tt_no_weekday": "No weekday lies between these days. Tick 'Include weekends' or widen the range.",
+    "tt_dates_ok": "%d exam days chosen.",
+    "tt_day_before_start": "The day ends before it starts. Choose an end time later than the start time.",
+    "tt_times_ok": "Day from %s to %s, waiting period %d minutes.",
+    "tt_day_too_short": "The day is too short for the longest exam. Go back and lengthen the day.",
+    "tt_session_preview": "**Session preview**: longest exam %d minutes, waiting period %d minutes, %d sessions per day.",
+    "tt_courses_ok": "%d courses saved.",
+    "tt_students_ok": "%d students, %d courses, %d rooms loaded.",
+    "tt_templates": "**Templates**: download an example of each file.",
+    "tt_solving_note": "Verifying %d sessions is part of the run; only a verified plan is shown.",
+    "tt_upload_first": "Upload your timetable file first, or choose 'Generate a new timetable'.",
+    "tt_upload_clashes": "Your uploaded timetable has %d clash(es). Fix them below.",
+    "tt_what_happened": "Method: %s. Time taken: %.1f seconds. Outcome: %s.",
+    "tt_what_counts": "Clashes found: %d. Clashes fixed: %d. Exams skipped: %d.",
+    "tt_not_verified_outcome": "not verified — %d clash(es) remain",
+    "tt_not_verified_help": "The timetable still has clashes or has not passed the independent check. "
+                            "Fix the clashes below; it becomes verified when none is left.",
+    "tt_heading": "Timetable",
+    "tt_heading_unverified": "Timetable — not verified (%d clash(es))",
+    "tt_skipped": "Skipped exams (not scheduled, not seated): ",
+    "tt_clashes_heading": "Clashes to fix",
+    "tt_verifier_breaks": "The independent check found rule breaks, so no Excel file is offered.",
+    "tt_all_good": "No clashes. The independent check found no rule broken (verified).",
+    "tt_xlsx_later": "timetable.xlsx is offered once no clash is left and the plan is verified.",
+    "tt_continue": "Continue to Seating Arrangement",
+    "tt_check_method": "Check of your uploaded timetable",
+    "tt_failed_card": "No timetable was produced, so only the run report is offered.",
+    # seating page
+    "se_upload_first": "Upload a timetable file first (timetable.xlsx from this app, or a CSV).",
+    "se_timetable_ok": "%d exams in %d sessions found.",
+    "se_campus_ok": "%d buildings and %d rooms loaded.",
+    "se_students_ok": "%d students loaded.",
+    "se_need_files": "Attendance files needed: ",
+    "se_settings_ok": "Gap %d, %s, %d seconds.",
+    "se_gap_note": "Empty-row gap: **%d** (change it in step 4).",
+    "se_solving_note": "Verifying %d sessions is part of the run; nothing is released unless all pass.",
+    "se_verified": "Verified: all %d sessions passed the independent check with no rule broken.",
+    "se_what_happened": "%d students seated in %d sessions. Clashes found: 0. Clashes fixed: 0.",
+    "se_by_day": "Seating by day",
+    "se_seats_that_day": "%d seats on %s (%d in total).",
+    "se_failed_card": "No seating was produced, so only the run report is offered.",
+    "se_upload_overlap": "Your uploaded timetable breaks a rule the seating tool cannot fix. "
+                         "Correct it in the Timetable Scheduler (Check my own timetable) and upload it again.",
+}

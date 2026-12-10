@@ -174,8 +174,7 @@ When a solver and the verifier disagree, the verifier wins.
 * `clash.py` - T7 clash finding and fixing (every valid slot for a broken exam, move or skip) and the readiness checks of both tools.
 * `verifier.py` - the independent checker for timetables (T2-T5) and seatings (S2-S6).
 * `excel_export.py` - builds `timetable.xlsx`, `seating.xlsx` (Summary sheet first, one sheet per day, bold course headings, frozen header, no accessibility flags) and `run_report.txt`.
-* `theme.py` - colours, CSS, sidebar, stepper and other shared UI components (streamlit is used only in `app.py`, `pages/` and `core/theme.py`).
-* `ui_helpers.py` - small helpers for the pages, e.g. the Load sample data logic and file/table converters.
+* `theme.py` - colours, CSS, sidebar, stepper and other shared UI components, plus the session-state helpers (reset functions, Load sample data, uploaded-timetable completion, display tables). Streamlit is used only in `app.py`, `pages/` and `core/theme.py`.
 * `user_guide.py` - all guide, help, glossary and step text in one place so wording is easy to edit.
 
 ### Tests (`tests/`)

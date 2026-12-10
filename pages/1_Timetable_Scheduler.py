@@ -24,6 +24,18 @@ tt_clashes      list[dict], clashes of tt_timetable (T7), recomputed after every
 tt_skipped      list[str], course codes the user chose to skip (D15).
 tt_fixed_count  int, how many clash fixes the user applied.
 tt_check_count  int, how many clashes were found in total (for "What happened").
+Widget keys (all inside forms unless noted; Streamlit keeps their values itself):
+tt_sample_1, tt_sample_4   "Load sample data" buttons of the empty states (outside forms).
+tt_form_dates, tt_form_times, tt_form_courses, tt_form_students, tt_form_generate   the step forms.
+tpl_<file name>            template download buttons (outside forms).
+tt_mode_choice  radio, "Generate a new timetable" or "Check my own timetable" (step 6).
+tt_method       radio, method (step 6).
+tt_time_limit   number input, seconds (step 6).
+tt_seed_input   number input, GA seed (step 6).
+tt_choice_<n>_<course>_<rule>   selectbox "Move this exam to" of clash n (step 7).
+tt_apply_<n>_<course>_<rule>    "Apply" button of clash n (step 7).
+dl_<file name>  download buttons of the downloads card (step 7, and the run report of a failed run).
+tt_step_back, tt_step_next   Back / Next buttons made by nav_buttons.
 Shared:
 sample_loaded, handoff_timetable (set here when the timetable is clash-free and verified),
 handoff_inputs (the ExamInputs behind it).
@@ -38,17 +50,16 @@ import streamlit as st
 from core import clash, user_guide
 from core.excel_export import (human_method_name, human_outcome, run_report_txt,
                                timetable_xlsx)
-from core.models import (OUTCOME_INVALID_INPUT, OUTCOME_VERIFIED, SolverResult,
-                         TimetableSettings)
+from core.models import OUTCOME_VERIFIED, SolverResult, TimetableSettings
 from core.scheduler_backtracking import solve_mrv_fc, solve_plain
 from core.scheduler_ga import MAX_GENERATIONS, solve_ga
 from core.sessions import longest_duration, session_times, sessions_per_day
-from core.theme import (downloads_card, inject_css, nav_buttons, render_sidebar, render_stepper,
-                        severity_badge, show_errors, show_help_example, show_looks_good,
-                        show_readiness, step_intro)
-from core.ui_helpers import (courses_to_frame, dates_between, fill_uploaded_entries, fresh_valid,
-                             load_sample_into_state, reset_timetable_results, slot_label,
-                             timetable_frame, uploads_to_attendance, verify_entries)
+from core.theme import (courses_to_frame, dates_between, downloads_card, fill_uploaded_entries,
+                        fresh_valid, inject_css, load_sample_into_state, nav_buttons,
+                        render_sidebar, render_stepper, reset_timetable_results, severity_badge,
+                        show_errors, show_help_example, show_looks_good, show_readiness,
+                        slot_label, step_intro, timetable_frame, uploads_to_attendance,
+                        verify_entries)
 from core.validate_input import (csv_templates, validate_all, validate_courses,
                                  validate_courses_table, validate_timetable_upload)
 
@@ -59,10 +70,12 @@ render_sidebar("Timetable Scheduler")
 
 STEPS = user_guide.TIMETABLE_STEPS
 HELP = user_guide.HELP
+MSG = user_guide.MSG
 METHODS = {"Plain backtracking": "plain", "MRV + forward checking": "mrv_fc",
            "Genetic algorithm": "ga"}
 MODE_GENERATE = "Generate a new timetable"
 MODE_CHECK = "Check my own timetable"
+NOT_VERIFIED = "not_verified"   # honest label for a timetable that still has clashes
 
 DEFAULTS = {
     "tt_step": 1, "tt_dates": [], "tt_day_start": time(9, 0), "tt_day_end": time(18, 0),
@@ -98,8 +111,8 @@ def invalidate_from_courses():
 def sample_shortcut(key):
     """U8: friendly hint and a Load sample data button for empty states."""
     st.info(user_guide.EMPTY_STATE_HINT)
-    if st.button("Load sample data", key=key, help="Fills both tools with a ready demo."):
-        with st.spinner("Loading the demo…"):
+    if st.button("Load sample data", key=key, help=user_guide.SAMPLE_BUTTON_HELP):
+        with st.spinner(user_guide.SAMPLE_SPINNER):
             load_sample_into_state()
         st.rerun()
 
@@ -139,17 +152,17 @@ def step_dates():
         chosen = dates_between(start, end, weekends) if end >= start else []
         if end < start:
             valid[1] = False
-            st.error("The last day is before the first day. Pick a last day on or after the first day.")
+            st.error(MSG["tt_last_before_first"])
         elif not chosen:
             valid[1] = False
-            st.error("No weekday lies between these days. Tick 'Include weekends' or widen the range.")
+            st.error(MSG["tt_no_weekday"])
         else:
             if chosen != state["tt_dates"]:
                 reset_timetable_results()
             state["tt_dates"] = chosen
             valid[1] = True
     if valid[1] and state["tt_dates"]:
-        show_looks_good("%d exam days chosen." % len(state["tt_dates"]))
+        show_looks_good(MSG["tt_dates_ok"] % len(state["tt_dates"]))
         st.write(", ".join(d.strftime("%a %Y-%m-%d") for d in state["tt_dates"]))
 
 
@@ -177,7 +190,7 @@ def step_times():
     if submitted:
         if day_end <= day_start:
             valid[2] = False
-            st.error("The day ends before it starts. Choose an end time later than the start time.")
+            st.error(MSG["tt_day_before_start"])
         else:
             changed = (day_start, day_end, wait) != (state["tt_day_start"], state["tt_day_end"], state["tt_wait"])
             state["tt_day_start"], state["tt_day_end"] = day_start, day_end
@@ -187,7 +200,7 @@ def step_times():
                 valid[5] = False
             valid[2] = True
     if valid[2]:
-        show_looks_good("Day from %s to %s, waiting period %d minutes." % (
+        show_looks_good(MSG["tt_times_ok"] % (
             state["tt_day_start"].strftime("%H:%M"), state["tt_day_end"].strftime("%H:%M"),
             state["tt_wait"]))
 
@@ -197,10 +210,9 @@ def show_session_preview(courses):
     longest = longest_duration(courses)
     times = session_times(state["tt_day_start"], state["tt_day_end"], longest, int(state["tt_wait"]))
     per_day = sessions_per_day(state["tt_day_start"], state["tt_day_end"], longest, int(state["tt_wait"]))
-    st.markdown("**Session preview**: longest exam %d minutes, waiting period %d minutes, "
-                "%d sessions per day." % (longest, state["tt_wait"], per_day))
+    st.markdown(MSG["tt_session_preview"] % (longest, state["tt_wait"], per_day))
     if not times:
-        st.warning("The day is too short for the longest exam. Go back and lengthen the day.")
+        st.warning(MSG["tt_day_too_short"])
         return
     preview = pd.DataFrame({"Session": [i + 1 for i in range(len(times))],
                             "Start": [s.strftime("%H:%M") for s, _ in times],
@@ -247,7 +259,7 @@ def step_courses():
                 st.rerun()  # show the uploaded rows in the table
     if valid[3] and state["tt_courses"] is not None:
         count = len(state["tt_courses"])
-        show_looks_good("%d courses saved." % count)
+        show_looks_good(MSG["tt_courses_ok"] % count)
         courses, _ = validate_courses_table(state["tt_courses"], "courses.csv")
         show_session_preview(courses)
 
@@ -257,7 +269,7 @@ def step_students():
     inputs = state["tt_inputs"]
     if inputs is None and not state["sample_loaded"]:
         sample_shortcut("tt_sample_4")
-    st.markdown("**Templates**: download an example of each file.")
+    st.markdown(MSG["tt_templates"])
     template_row(["students.csv", "attendance_<course_code>.csv"])
     template_row(["buildings.csv", "rooms.csv", "blocked.csv"])
     with st.form("tt_form_students"):
@@ -279,7 +291,7 @@ def step_students():
         nothing = (students_file is None and not attendance_files and buildings_file is None
                    and rooms_file is None and blocked_file is None)
         if nothing and inputs is not None:
-            st.info("No new files were uploaded, so the data already loaded is kept.")
+            st.info(MSG["no_new_files"])
         else:
             attendance, name_errors = uploads_to_attendance(attendance_files)
             files = {"buildings": buildings_file, "rooms": rooms_file, "blocked": blocked_file,
@@ -300,7 +312,7 @@ def step_students():
                 reset_timetable_results()
     inputs = state["tt_inputs"]
     if valid[4] and inputs is not None:
-        show_looks_good("%d students, %d courses, %d rooms loaded." % (
+        show_looks_good(MSG["tt_students_ok"] % (
             len(inputs.students), len(inputs.courses), len(inputs.rooms)))
 
 
@@ -312,9 +324,9 @@ def step_readiness():
     blocked = any(item["level"] == "error" for item in items)
     valid[5] = not blocked
     if blocked:
-        st.error("Fix the red items before generating. Use Back to change the inputs.")
+        st.error(MSG["fix_red"])
     else:
-        show_looks_good("You can generate a timetable.")
+        show_looks_good(MSG["ready_timetable"])
 
 
 # ---------------------------------------------------------------------------
@@ -328,7 +340,7 @@ def run_generate(method, limit, seed, settings):
     slots = len(settings.dates) * sessions_per_day(settings.day_start, settings.day_end,
                                                    longest_duration(inputs.courses), settings.wait_minutes)
     with st.status("Solving with %s…" % name, expanded=True) as status:
-        st.write("Verifying %d sessions is part of the run; only a verified plan is shown." % slots)
+        st.write(MSG["tt_solving_note"] % slots)
         if method == "ga":
             bar = st.progress(0.0, text="Generation 0 of %d" % MAX_GENERATIONS)
 
@@ -387,7 +399,7 @@ def step_generate():
         if mode == MODE_CHECK:
             state["tt_mode"] = "upload"
             if upload is None:
-                st.error("Upload your timetable file first, or choose 'Generate a new timetable'.")
+                st.error(MSG["tt_upload_first"])
                 return
             codes = [c.course_code for c in inputs.courses]
             entries, errors = validate_timetable_upload(upload, upload.name, codes)
@@ -397,10 +409,14 @@ def step_generate():
             timetable = fill_uploaded_entries(entries, inputs, settings)
             clashes = clash.find_clashes(inputs, settings, timetable, [])
             violations = [] if clashes else verify_entries(inputs, settings, timetable, [])
-            outcome = OUTCOME_VERIFIED if not clashes and not violations else OUTCOME_INVALID_INPUT
-            result = SolverResult(outcome, "Check of your uploaded timetable",
-                                  timetable if outcome == OUTCOME_VERIFIED else None,
-                                  violations, 0.0, {"exams": len(timetable)})
+            if not clashes and not violations:
+                result = SolverResult(OUTCOME_VERIFIED, MSG["tt_check_method"], timetable, [], 0.0,
+                                      {"exams": len(timetable)})
+            else:
+                # Honest label: not verified yet. It is not invalid_input (the files were fine).
+                result = SolverResult(NOT_VERIFIED, MSG["tt_check_method"], None,
+                                      violations or clash_reasons(clashes), 0.0,
+                                      {"exams": len(timetable)})
             adopt_timetable(result, timetable, len(clashes))
         else:
             state["tt_mode"] = "generate"
@@ -410,17 +426,27 @@ def step_generate():
                 adopt_timetable(result, list(result.plan), 0)
             valid[6] = False
     result = state["tt_result"]
-    if result is not None and result.outcome != OUTCOME_VERIFIED:
-        explain_outcome(result)
+    if result is not None and result.outcome in user_guide.OUTCOME_HELP \
+            and result.outcome != OUTCOME_VERIFIED:
+        explain_outcome(result, settings)
 
 
-def explain_outcome(result):
-    """G7/OUTCOMES: plain-language reason when no verified plan exists. No plan is shown."""
+def explain_outcome(result, settings):
+    """G7/OUTCOMES: plain-language reason when no verified plan exists, and the run report
+    (a run_report.txt is offered for every run). No plan and no Excel file is shown."""
     st.error(human_outcome(result.outcome))
     st.write(user_guide.OUTCOME_HELP[result.outcome])
     st.write(user_guide.NOT_VERIFIED_NOTE)
     for item in (result.violations or [])[:5]:
         st.caption(str(item.get("detail", item)) if isinstance(item, dict) else str(item))
+    report = run_report_txt(result, "Timetable Scheduler", 0, 0, state["tt_skipped"])
+    st.caption(MSG["tt_failed_card"])
+    downloads_card([("Run report", "run_report.txt", report, "text/plain")])
+
+
+def clash_reasons(clashes):
+    """Describe clashes as reason dicts for run_report_txt (its Reason(s) path)."""
+    return [{"rule": c["rule"], "detail": c["detail"]} for c in clashes]
 
 
 # ---------------------------------------------------------------------------
@@ -464,6 +490,7 @@ def show_clash(index, item, settings):
         key = "tt_choice_%d_%s_%s" % (index, item["course_code"], item["rule"])
         pick_col, apply_col = st.columns([3, 1])
         picked = pick_col.selectbox("Move this exam to", labels, key=key, help=HELP["clash_choice"][0])
+        pick_col.caption(HELP["clash_choice"][1])
         if apply_col.button("Apply", key="tt_apply_%d_%s_%s" % (index, item["course_code"], item["rule"]),
                             width="stretch"):
             choice = "skip" if picked == user_guide.SKIP_OPTION else slots[labels.index(picked)]
@@ -481,50 +508,66 @@ def step_review():
     clean = not clashes and not violations
     valid[7] = clean
 
-    # G7: What happened
+    # G7: What happened, from the CURRENT state (after a check or after fixes), not tt_result.
+    if clean:
+        outcome_text, outcome_help = human_outcome(OUTCOME_VERIFIED), user_guide.OUTCOME_HELP[OUTCOME_VERIFIED]
+    else:
+        outcome_text = MSG["tt_not_verified_outcome"] % max(len(clashes), len(violations))
+        outcome_help = MSG["tt_not_verified_help"]
     with st.container(border=True):
         st.markdown("**What happened**")
-        st.write("Method: %s. Time taken: %.1f seconds. Outcome: %s." % (
-            human_method_name(result.method), result.duration_seconds, human_outcome(result.outcome)))
-        st.write(user_guide.OUTCOME_HELP[result.outcome])
-        st.write("Clashes found: %d. Clashes fixed: %d. Exams skipped: %d." % (
-            state["tt_check_count"], state["tt_fixed_count"], len(skipped)))
+        st.write(MSG["tt_what_happened"] % (human_method_name(result.method),
+                                            result.duration_seconds, outcome_text))
+        st.write(outcome_help)
+        st.write(MSG["tt_what_counts"] % (state["tt_check_count"], state["tt_fixed_count"], len(skipped)))
+    if state["tt_mode"] == "upload" and clashes and state["tt_fixed_count"] == 0:
+        st.warning(MSG["tt_upload_clashes"] % len(clashes))
 
-    st.markdown("#### Timetable")
+    if clean:
+        st.markdown("#### " + MSG["tt_heading"])
+    else:
+        st.markdown("#### " + MSG["tt_heading_unverified"] % max(len(clashes), len(violations)))
     frame = timetable_frame(timetable)
     st.dataframe(style_timetable(frame, set(c["course_code"] for c in clashes)),
                  hide_index=True, width="stretch",
                  column_config={"Students": st.column_config.NumberColumn("Students", format="%d"),
                                 "Moved by you": st.column_config.CheckboxColumn("Moved by you")})
     if skipped:
-        st.warning("Skipped exams (not scheduled, not seated): " + ", ".join(skipped))
+        st.warning(MSG["tt_skipped"] + ", ".join(skipped))
 
     if clashes:
-        st.markdown("#### Clashes to fix")
+        st.markdown("#### " + MSG["tt_clashes_heading"])
         st.caption(user_guide.CLASH_HELP)
         for index, item in enumerate(clashes):
             show_clash(index, item, settings)
     elif violations:
-        st.error("The independent check found rule breaks, so no Excel file is offered.")
+        st.error(MSG["tt_verifier_breaks"])
         for item in violations[:5]:
             st.caption(str(item.get("detail", item)))
     else:
-        st.success("No clashes. The independent check found no rule broken (verified).")
+        st.success(MSG["tt_all_good"])
 
-    report_result = result
-    if state["tt_mode"] == "upload" or state["tt_fixed_count"] > 0:
-        outcome = OUTCOME_VERIFIED if clean else OUTCOME_INVALID_INPUT
-        report_result = SolverResult(outcome, result.method, timetable if clean else None,
-                                     violations or [{"detail": c["detail"]} for c in clashes],
+    # Run report from the current state: verified once the checks pass, otherwise the clashes
+    # are listed under "Reason(s)" (outcome is not invalid_input: the files were fine).
+    if clean:
+        report_result = SolverResult(OUTCOME_VERIFIED, result.method, timetable, [],
                                      result.duration_seconds, result.stats)
-    report = run_report_txt(report_result, "Timetable Scheduler", state["tt_check_count"],
-                            state["tt_fixed_count"])
+        report = run_report_txt(report_result, "Timetable Scheduler", state["tt_check_count"],
+                                state["tt_fixed_count"], skipped)
+    else:
+        report_result = SolverResult(outcome_text, result.method, None,
+                                     violations or clash_reasons(clashes),
+                                     result.duration_seconds, result.stats)
+        report = run_report_txt(report_result, "Timetable Scheduler", state["tt_check_count"],
+                                state["tt_fixed_count"], skipped)
+        report = report.replace("Outcome: %s (%s)" % (outcome_text, outcome_text),
+                                "Outcome: " + outcome_text)
     files = []
     if clean:
         files.append(("Timetable (Excel)", "timetable.xlsx", timetable_xlsx(timetable, skipped),
                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
     else:
-        st.info("timetable.xlsx is offered once no clash is left and the plan is verified.")
+        st.info(MSG["tt_xlsx_later"])
     files.append(("Run report", "run_report.txt", report, "text/plain"))
     for name, data in csv_templates().items():
         files.append(("CSV template", name.replace("<course_code>", "C001"), data, "text/csv"))
@@ -533,7 +576,7 @@ def step_review():
     if clean:
         state["handoff_timetable"] = timetable
         state["handoff_inputs"] = inputs
-        st.page_link("pages/2_Seating_Arrangement.py", label="Continue to Seating Arrangement",
+        st.page_link("pages/2_Seating_Arrangement.py", label=MSG["tt_continue"],
                      icon=":material/arrow_forward:")
 
 

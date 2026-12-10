@@ -20,11 +20,25 @@ se_method        widget key (radio) of the method in step 6.
 se_time_limit    widget key (number input) of the time limit in seconds in step 6.
 se_readiness     dict {"items": list of readiness lines} (step 5).
 se_result        SolverResult | None, the last seating run.
+Widget keys (inside forms unless noted):
+se_sample_1, se_sample_2, se_sample_3   "Load sample data" buttons of the empty states (outside forms).
+se_form_timetable, se_form_campus, se_form_students, se_form_settings, se_form_generate   step forms.
+tpl_<file name>          template download buttons (outside forms).
+se_source_choice         radio, scheduler timetable or upload (step 1).
+se_method_setting        radio, method (step 4); copied to se_method_label on Save settings.
+se_time_limit_setting    number input, seconds (step 4); copied to se_limit.
+se_seed_setting          number input, GA seed (step 4); copied to se_seed.
+se_method                radio, method (step 6).
+se_time_limit            number input, seconds (step 6).
+se_day                   selectbox "Day" of the seating preview (step 7, outside forms).
+dl_<file name>           download buttons of the downloads card (step 7, and the run report of a failed run).
+se_step_back, se_step_next   Back / Next buttons made by nav_buttons.
 Shared:
 sample_loaded, handoff_timetable and handoff_inputs (written by the scheduler / the sample button).
 """
 
 import copy
+import html
 
 import streamlit as st
 
@@ -33,10 +47,13 @@ from core.excel_export import human_method_name, human_outcome, run_report_txt, 
 from core.models import OUTCOME_VERIFIED
 from core.seating_backtracking import solve_mrv_fc, solve_plain
 from core.seating_ga import MAX_GENERATIONS, solve_ga
-from core.theme import (downloads_card, inject_css, nav_buttons, render_sidebar, render_stepper,
-                        show_errors, show_help_example, show_looks_good, show_readiness, step_intro)
-from core.ui_helpers import (build_seating_inputs, fresh_valid, load_sample_into_state,
-                             reset_seating_results, seating_frame, sessions_of, uploads_to_attendance)
+from core.models import timetable_to_dicts, to_raw_inputs
+from core.theme import (build_seating_inputs, downloads_card, fresh_valid, inject_css,
+                        load_sample_into_state, nav_buttons, render_sidebar, render_stepper,
+                        reset_seating_results, seating_frame, sessions_of, severity_badge,
+                        show_errors, show_help_example, show_looks_good, show_readiness,
+                        step_intro, uploads_to_attendance)
+from core.verifier import verify_timetable
 from core.validate_input import (csv_templates, validate_campus,
                                  validate_students_and_attendance, validate_timetable_upload)
 
@@ -47,6 +64,7 @@ render_sidebar("Seating Arrangement")
 
 STEPS = user_guide.SEATING_STEPS
 HELP = user_guide.HELP
+MSG = user_guide.MSG
 METHODS = {"Plain backtracking": "plain", "MRV + forward checking": "mrv_fc",
            "Genetic algorithm": "ga"}
 SOURCE_HANDOFF = "Use the timetable from the Timetable Scheduler"
@@ -102,8 +120,8 @@ def sync_inputs():
 def sample_shortcut(key):
     """U8: friendly hint and a Load sample data button for empty states."""
     st.info(user_guide.EMPTY_STATE_HINT)
-    if st.button("Load sample data", key=key, help="Fills both tools with a ready demo."):
-        with st.spinner("Loading the demo…"):
+    if st.button("Load sample data", key=key, help=user_guide.SAMPLE_BUTTON_HELP):
+        with st.spinner(user_guide.SAMPLE_SPINNER):
             load_sample_into_state()
         st.rerun()
 
@@ -148,7 +166,7 @@ def step_timetable():
             adopt_handoff()
         elif upload is None:
             valid[1] = False
-            st.error("Upload a timetable file first (timetable.xlsx from this app, or a CSV).")
+            st.error(MSG["se_upload_first"])
         else:
             entries, errors = validate_timetable_upload(upload, upload.name, None)
             if errors:
@@ -164,7 +182,7 @@ def step_timetable():
                 reset_seating_results()
     if valid[1] and state["se_timetable"]:
         timetable = state["se_timetable"]
-        show_looks_good("%d exams in %d sessions found." % (len(timetable), len(sessions_of(timetable))))
+        show_looks_good(MSG["se_timetable_ok"] % (len(timetable), len(sessions_of(timetable))))
         show_sessions(timetable)
 
 
@@ -183,15 +201,15 @@ def step_campus():
         submitted = st.form_submit_button("Check campus files", type="primary")
     if submitted:
         if buildings_file is None and rooms_file is None and blocked_file is None and state["se_campus"]:
-            st.info("No new files were uploaded, so the campus already loaded is kept.")
+            st.info(MSG["no_new_campus"])
         else:
             campus, errors = validate_campus(buildings_file, rooms_file, blocked_file) \
                 if None not in (buildings_file, rooms_file, blocked_file) else (None, [])
             if None in (buildings_file, rooms_file, blocked_file):
                 names = ["buildings.csv", "rooms.csv", "blocked.csv"]
                 files = [buildings_file, rooms_file, blocked_file]
-                errors = [{"file": n, "row": "", "column": "", "message": "The file is missing.",
-                           "fix": "Upload " + n + "."} for n, f in zip(names, files) if f is None]
+                errors = [{"file": n, "row": "", "column": "", "message": MSG["file_missing"],
+                           "fix": MSG["upload_file_fix"] % n} for n, f in zip(names, files) if f is None]
             if errors:
                 state["se_campus"], valid[2] = None, False
                 show_errors(errors)
@@ -201,7 +219,7 @@ def step_campus():
                 reset_seating_results()
     if valid[2] and state["se_campus"]:
         campus = state["se_campus"]
-        show_looks_good("%d buildings and %d rooms loaded." % (len(campus["buildings"]), len(campus["rooms"])))
+        show_looks_good(MSG["se_campus_ok"] % (len(campus["buildings"]), len(campus["rooms"])))
 
 
 def step_students():
@@ -209,7 +227,7 @@ def step_students():
     if state["se_people"] is None and not state["sample_loaded"]:
         sample_shortcut("se_sample_3")
     codes = sorted(set(e.course_code for e in state["se_timetable"]))
-    st.caption("Attendance files needed: " + ", ".join("attendance_%s.csv" % c for c in codes))
+    st.caption(MSG["se_need_files"] + ", ".join("attendance_%s.csv" % c for c in codes))
     template_row(["students.csv", "attendance_<course_code>.csv"])
     with st.form("se_form_students"):
         students_file = st.file_uploader("students.csv", type="csv", help=HELP["students_file"][0])
@@ -221,13 +239,14 @@ def step_students():
     if submitted:
         if students_file is None and not attendance_files and state["se_people"] \
                 and all(c in state["se_people"]["attendance"] for c in codes):
-            st.info("No new files were uploaded, so the students already loaded are kept.")
+            st.info(MSG["no_new_people"])
             valid[3] = True
         else:
             attendance, name_errors = uploads_to_attendance(attendance_files)
             if students_file is None:
                 people, errors = None, [{"file": "students.csv", "row": "", "column": "",
-                                         "message": "The file is missing.", "fix": "Upload students.csv."}]
+                                         "message": MSG["file_missing"],
+                                         "fix": MSG["upload_file_fix"] % "students.csv"}]
                 errors += name_errors
             else:
                 people, errors = validate_students_and_attendance(students_file, attendance, codes)
@@ -241,7 +260,7 @@ def step_students():
                 reset_seating_results()
     if valid[3] and state["se_people"]:
         people = state["se_people"]
-        show_looks_good("%d students loaded." % len(people["students"]))
+        show_looks_good(MSG["se_students_ok"] % len(people["students"]))
 
 
 def step_settings():
@@ -270,7 +289,7 @@ def step_settings():
         if changed:
             reset_seating_results()
     if valid[4]:
-        show_looks_good("Gap %d, %s, %d seconds." % (state["se_gap"], state["se_method_label"],
+        show_looks_good(MSG["se_settings_ok"] % (state["se_gap"], state["se_method_label"],
                                                     int(state["se_limit"])))
 
 
@@ -281,11 +300,23 @@ def step_readiness():
     state["se_readiness"] = {"items": items}
     show_readiness(items)
     blocked = any(item["level"] == "error" for item in items)
+    # D19: an uploaded timetable has not been checked by this app, so run the independent
+    # verifier on it (T3/T4: overlaps, at most 2 exams a day) and block on its violations.
+    if state["se_source"] == "upload" and state["se_inputs"] is not None:
+        rule_breaks = verify_timetable(to_raw_inputs(state["se_inputs"], None),
+                                       timetable_to_dicts(state["se_run_timetable"]), ())
+        for item in rule_breaks:
+            badge = severity_badge("hard", item.get("rule", "T4"))
+            st.markdown('<div class="issue-line">' + badge + html.escape(
+                str(item.get("detail", item))) + "</div>", unsafe_allow_html=True)
+        if rule_breaks:
+            blocked = True
+            st.error(MSG["se_upload_overlap"])
     valid[5] = not blocked
     if blocked:
-        st.error("Fix the red items before generating. Use Back to change the inputs.")
+        st.error(MSG["fix_red"])
     else:
-        show_looks_good("You can generate the seating.")
+        show_looks_good(MSG["ready_seating"])
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +329,7 @@ def run_seating(method, limit, seed):
     name = human_method_name(method)
     sessions = len(sessions_of(timetable))
     with st.status("Solving with %s…" % name, expanded=True) as status:
-        st.write("Verifying %d sessions is part of the run; nothing is released unless all pass." % sessions)
+        st.write(MSG["se_solving_note"] % sessions)
         if method == "ga":
             bar = st.progress(0.0, text="Session 1 of %d" % sessions)
             progress = {"session": 1, "last": -1}
@@ -324,7 +355,7 @@ def run_seating(method, limit, seed):
 def step_generate():
     """Step 6: Generate seating (S7: all sessions in one run)."""
     sync_inputs()
-    st.write("Empty-row gap: **%d** (change it in step 4)." % state["se_gap"])
+    st.write(MSG["se_gap_note"] % state["se_gap"])
     with st.form("se_form_generate"):
         method_label = st.radio("Method", list(METHODS), index=list(METHODS).index(state["se_method_label"]),
                                 key="se_method", help=HELP["method"][0])
@@ -349,6 +380,10 @@ def step_generate():
         st.write(user_guide.NOT_VERIFIED_NOTE)
         for item in (result.violations or [])[:5]:
             st.caption(str(item.get("detail", item)) if isinstance(item, dict) else str(item))
+        # A run_report.txt is offered for every run, also when no plan was found.
+        st.caption(MSG["se_failed_card"])
+        downloads_card([("Run report", "run_report.txt",
+                         run_report_txt(result, "Seating Arrangement", 0, 0, []), "text/plain")])
 
 
 # ---------------------------------------------------------------------------
@@ -359,28 +394,29 @@ def step_review():
     """Step 7: verification result, What happened, seating per day, downloads."""
     result, timetable = state["se_result"], state["se_run_timetable"]
     sessions = len(sessions_of(timetable))
-    st.success("Verified: all %d sessions passed the independent check with no rule broken." % sessions)
+    st.success(MSG["se_verified"] % sessions)
     with st.container(border=True):
         st.markdown("**What happened**")
         st.write("Method: %s. Time taken: %.1f seconds. Outcome: %s." % (
             human_method_name(result.method), result.duration_seconds, human_outcome(result.outcome)))
         st.write(user_guide.OUTCOME_HELP[result.outcome])
-        st.write("%d students seated in %d sessions. Clashes found: 0. Clashes fixed: 0." % (
+        st.write(MSG["se_what_happened"] % (
             len(set(seat.roll_no for seat in result.plan)), sessions))
 
-    st.markdown("#### Seating by day")
+    st.markdown("#### " + MSG["se_by_day"])
     frame = seating_frame(result.plan)
     days = sorted(set(seat.date for seat in result.plan))
     picked = st.selectbox("Day", days, format_func=lambda d: d.isoformat(), key="se_day",
-                          help="Choose the exam day to preview.")
+                          help=HELP["seat_day"][0])
+    st.caption(HELP["seat_day"][1])
     seats_that_day = [seat for seat in result.plan if seat.date == picked]
     day_frame = seating_frame(seats_that_day).sort_values(["Start", "Room", "Row", "Seat"])
     st.dataframe(day_frame, hide_index=True, width="stretch",
                  column_config={"Row": st.column_config.NumberColumn("Row", format="%d"),
                                 "Seat": st.column_config.NumberColumn("Seat", format="%d")})
-    st.caption("%d seats on %s (%d in total)." % (len(seats_that_day), picked.isoformat(), len(frame)))
+    st.caption(MSG["se_seats_that_day"] % (len(seats_that_day), picked.isoformat(), len(frame)))
 
-    report = run_report_txt(result, "Seating Arrangement", 0, 0)
+    report = run_report_txt(result, "Seating Arrangement", 0, 0, [])
     files = [("Seating (Excel)", "seating.xlsx", seating_xlsx(timetable, result.plan),
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
              ("Run report", "run_report.txt", report, "text/plain")]

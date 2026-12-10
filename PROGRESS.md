@@ -185,7 +185,7 @@ None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole pr
 
 ## Phase 5 notes (handoff)
 - core/excel_export.py: timetable_xlsx, seating_xlsx, run_report_txt, human_method_name, human_outcome.
-- UI: app.py, pages/1_Timetable_Scheduler.py, pages/2_Seating_Arrangement.py, pages/3_User_Guide.py, core/theme.py (THEME, inject_css, render_sidebar, render_header, render_stepper, severity_badge, downloads_card, step_intro, show_errors, show_looks_good, show_readiness, show_help_example, nav_buttons, format_size), core/user_guide.py (all text), core/ui_helpers.py (load_sample_into_state + small converters).
+- UI: app.py, pages/1_Timetable_Scheduler.py, pages/2_Seating_Arrangement.py, pages/3_User_Guide.py, core/theme.py (THEME, inject_css, render_sidebar, render_header, render_stepper, severity_badge, downloads_card, step_intro, show_errors, show_looks_good, show_readiness, show_help_example, nav_buttons, format_size), core/user_guide.py (all text), (its session-state helpers now live in core/theme.py).
 - Template download buttons sit above each upload form (download_button is not allowed inside st.form).
 - Lead browser check (headless Chrome via Playwright, 1280 px and 400 px): all four pages render without exceptions; step 4 CSV upload with a duplicate roll shows the INVALID_INPUT_MESSAGE + error table, valid files show "Looks good"; timetable GA run reaches step 7 verified with timetable.xlsx/run_report.txt/templates; seating MRV run reaches step 7 verified with seating.xlsx.
 - .streamlit/config.toml sets gatherUsageStats=false (no internet at run time).
