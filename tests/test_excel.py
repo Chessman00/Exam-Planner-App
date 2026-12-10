@@ -1,0 +1,231 @@
+"""Excel export and run report tests (SPEC: EXCEL OUTPUT, D8, D15).
+
+Plans come from the real MRV + forward-checking solvers on the tiny conftest campus,
+so the workbooks are checked with data the solvers really produce.
+"""
+
+import io
+import re
+
+import pytest
+from openpyxl import load_workbook
+
+from core.excel_export import run_report_txt, seating_xlsx, timetable_xlsx
+from core.scheduler_backtracking import solve_mrv_fc as solve_timetable
+from core.seating_backtracking import solve_mrv_fc as solve_seating
+from conftest import build_inputs, build_settings
+
+DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+FORBIDDEN_WORDS = ("requires_accessible", "accessible", "flag")
+
+
+@pytest.fixture(scope="module")
+def plans():
+    """Solve the tiny campus once: (timetable result, seating result, inputs)."""
+    inputs = build_inputs()
+    timetable_result = solve_timetable(inputs, build_settings())
+    assert timetable_result.outcome == "verified"
+    seating_result = solve_seating(inputs, timetable_result.plan)
+    assert seating_result.outcome == "verified"
+    return timetable_result, seating_result, inputs
+
+
+def open_workbook(data):
+    """Load xlsx bytes with openpyxl."""
+    assert isinstance(data, bytes) and len(data) > 0
+    return load_workbook(io.BytesIO(data))
+
+
+def all_cell_values(workbook):
+    """Every non-empty cell value in every sheet."""
+    values = []
+    for sheet in workbook.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.value is not None:
+                    values.append(cell.value)
+    return values
+
+
+def day_names(timetable):
+    """Sorted YYYY-MM-DD names of the days that have an exam."""
+    return sorted({entry.date.isoformat() for entry in timetable})
+
+
+def first_row(sheet):
+    return [cell.value for cell in sheet[1]]
+
+
+def bold_row_texts(sheet):
+    """Text of every bold row below the header (course heading rows)."""
+    texts = []
+    for row in sheet.iter_rows(min_row=2):
+        if any(cell.value is not None and cell.font and cell.font.bold for cell in row):
+            texts.append(" ".join(str(c.value) for c in row if c.value is not None))
+    return texts
+
+
+# ---------------------------------------------------------------------------
+# timetable.xlsx
+# ---------------------------------------------------------------------------
+
+def test_timetable_sheet_order_and_names(plans):
+    timetable = plans[0].plan
+    workbook = open_workbook(timetable_xlsx(timetable, []))
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook.sheetnames[1:] == day_names(timetable)
+    assert all(DATE_NAME.match(name) for name in workbook.sheetnames[1:])
+
+
+def test_timetable_header_and_freeze_and_widths(plans):
+    workbook = open_workbook(timetable_xlsx(plans[0].plan, []))
+    for sheet in workbook.worksheets[1:]:
+        assert first_row(sheet)[:5] == ["Session", "Start", "End", "Course", "Students"]
+        assert sheet.freeze_panes is not None
+        assert sheet.freeze_panes.endswith("2")  # header row 1 frozen
+        for letter in "ABCDE":
+            assert sheet.column_dimensions[letter].width, letter + " width not set"
+
+
+def test_timetable_every_course_has_bold_heading_and_row(plans):
+    timetable = plans[0].plan
+    workbook = open_workbook(timetable_xlsx(timetable, []))
+    for day in day_names(timetable):
+        sheet = workbook[day]
+        headings = bold_row_texts(sheet)
+        text = " ".join(str(v) for v in all_cell_values_of(sheet))
+        for entry in timetable:
+            if entry.date.isoformat() == day:
+                assert any(entry.course_code in h for h in headings), entry.course_code
+                assert entry.course_code in text
+
+
+def all_cell_values_of(sheet):
+    return [c.value for row in sheet.iter_rows() for c in row if c.value is not None]
+
+
+def test_timetable_student_counts_present(plans):
+    timetable = plans[0].plan
+    workbook = open_workbook(timetable_xlsx(timetable, []))
+    for entry in timetable:
+        values = all_cell_values_of(workbook[entry.date.isoformat()])
+        assert entry.student_count in values or str(entry.student_count) in values
+
+
+def test_timetable_lists_skipped_on_summary(plans):
+    timetable = [e for e in plans[0].plan if e.course_code != "C4"]
+    workbook = open_workbook(timetable_xlsx(timetable, ["C4"]))
+    summary_text = " ".join(str(v) for v in all_cell_values_of(workbook["Summary"]))
+    assert "C4" in summary_text
+    assert "skip" in summary_text.lower()
+
+
+def test_timetable_no_accessibility_flag(plans):
+    workbook = open_workbook(timetable_xlsx(plans[0].plan, []))
+    check_no_flags(workbook)
+
+
+def check_no_flags(workbook):
+    """No accessibility wording and no True/False values anywhere (SPEC)."""
+    for value in all_cell_values(workbook):
+        assert not isinstance(value, bool), "boolean flag cell"
+        text = str(value).lower()
+        assert text not in ("true", "false")
+        for word in FORBIDDEN_WORDS:
+            assert word not in text, word + " found in " + repr(value)
+
+
+# ---------------------------------------------------------------------------
+# seating.xlsx
+# ---------------------------------------------------------------------------
+
+def test_seating_sheet_order_and_header(plans):
+    timetable, seating = plans[0].plan, plans[1].plan
+    workbook = open_workbook(seating_xlsx(timetable, seating))
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook.sheetnames[1:] == day_names(timetable)
+    for sheet in workbook.worksheets[1:]:
+        assert first_row(sheet)[:6] == ["Session", "Room", "Row", "Seat", "Roll No", "Name"]
+        assert sheet.freeze_panes is not None and sheet.freeze_panes.endswith("2")
+        for letter in "ABCDEF":
+            assert sheet.column_dimensions[letter].width, letter
+
+
+def test_seating_every_student_appears_once_per_exam(plans):
+    timetable, seating = plans[0].plan, plans[1].plan
+    workbook = open_workbook(seating_xlsx(timetable, seating))
+    for day in day_names(timetable):
+        sheet = workbook[day]
+        header = first_row(sheet)
+        roll_col = header.index("Roll No")
+        name_col = header.index("Name")
+        written = []
+        for row in sheet.iter_rows(min_row=2):
+            if row[roll_col].value not in (None, ""):
+                written.append((str(row[roll_col].value), row[name_col].value))
+        expected = [(s.roll_no, s.name) for s in seating if s.date.isoformat() == day]
+        assert sorted(written) == sorted(expected)
+
+
+def test_seating_course_headings_are_bold(plans):
+    timetable, seating = plans[0].plan, plans[1].plan
+    workbook = open_workbook(seating_xlsx(timetable, seating))
+    for day in day_names(timetable):
+        headings = bold_row_texts(workbook[day])
+        for code in {s.course_code for s in seating if s.date.isoformat() == day}:
+            assert any(code in h for h in headings), code
+
+
+def test_seating_roll_numbers_stay_text(plans):
+    timetable, seating = plans[0].plan, plans[1].plan
+    assert any(s.roll_no == "007" for s in seating)
+    workbook = open_workbook(seating_xlsx(timetable, seating))
+    found = []
+    for sheet in workbook.worksheets[1:]:
+        roll_col = first_row(sheet).index("Roll No")
+        for row in sheet.iter_rows(min_row=2):
+            value = row[roll_col].value
+            if value not in (None, ""):
+                assert isinstance(value, str), value
+                found.append(value)
+    assert "007" in found and "001" in found
+
+
+def test_seating_no_accessibility_flag(plans):
+    workbook = open_workbook(seating_xlsx(plans[0].plan, plans[1].plan))
+    check_no_flags(workbook)
+
+
+def test_seating_skipped_exam_not_required(plans):
+    """A timetable without an exam still exports (D15): only seated exams appear."""
+    timetable, seating = plans[0].plan, plans[1].plan
+    kept = [e for e in timetable if e.course_code != "C5"]
+    seats = [s for s in seating if s.course_code != "C5"]
+    workbook = open_workbook(seating_xlsx(kept, seats))
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook.sheetnames[1:] == day_names(kept)
+
+
+# ---------------------------------------------------------------------------
+# run_report.txt
+# ---------------------------------------------------------------------------
+
+def test_run_report_contents(plans):
+    result = plans[0]
+    text = run_report_txt(result, "Timetable Scheduler", 3, 2)
+    assert isinstance(text, str)
+    lowered = text.lower()
+    assert "timetable scheduler" in lowered
+    assert result.method.lower() in lowered or "forward checking" in lowered
+    assert result.outcome in lowered
+    assert "duration" in lowered or "time" in lowered
+    assert re.search(r"clash\w*\D*3", lowered)
+    assert "verif" in lowered
+    assert "no violations" in lowered or "0 violations" in lowered or "passed" in lowered \
+        or "verified" in lowered
+
+
+def test_run_report_seating_tool(plans):
+    text = run_report_txt(plans[1], "Seating Arrangement", 0, 0)
+    assert "Seating Arrangement" in text
+    assert "verified" in text.lower()
