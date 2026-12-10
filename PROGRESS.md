@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **6 — Benchmark and README**
+Current phase: **7 — Independent audit and fixes**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -12,7 +12,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 | 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | done, 166 tests green |
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | done, 188 tests green |
 | 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | done, 223 tests green + browser check |
-| 6 | Benchmark + README | core-builder | not started |
+| 6 | Benchmark + README | core-builder | done (full 50–500 run completed) |
 | 7 | Independent audit + fixes | verifier-auditor, owners | not started |
 
 ## Decisions
@@ -42,6 +42,9 @@ D8 day sheets named YYYY-MM-DD.
 - **D20 (Q11) Input validation details.** Flags accept `true`/`false`, case-insensitive, nothing else. Dates `YYYY-MM-DD`, times `HH:MM` 24-hour. Room floor must be 0 ≤ floor < building floors. A course with no attendance file, or an empty one, is an error. An attendance file for an unknown course is an error. A duplicate roll_no inside one attendance file is an error. A student with no courses is allowed (warning only). Attendance file name must match `attendance_<course_code>.csv` exactly (case-sensitive).
 - **D21 (Q12) Benchmark.** Sizes 50/100/250/500 students; 5 seeds per size; time limit 30 s per run (worst case ≈ 2 h, typical much less). Generator: courses ≈ students / 10 (min 5), each student takes 4–6 courses, rooms scaled to give ~1.5× the busiest-session demand. Seat utilisation = seated students / non-blocked seats in rooms actually used.
 - D22 Name order uses `str.casefold()`. "Students" column in timetable Excel = enrolment count.
+- **D24 (Phase 7, lead) Flagged courses per session.** A room hosts at most 2 courses (S3), so in one session the number of courses that have at least one flagged student must be <= 2 x the number of accessible rooms. This is a necessary condition for S6 and is added to the T5 check of D3 everywhere: scheduler solvers (plain, MRV+FC, GA), clash.find_clashes / timetable_readiness / seating_readiness, the seating pre-check and forward checking, and the verifier's T5. Found by the full benchmark: a 250-student timetable passed T5 but had 4 flagged courses in a session with 1 accessible room.
+- **D20 amended (Phase 7, lead):** duplicate rows in blocked.csv are reported as errors; a student with no courses is allowed silently (no warnings channel).
+- **Hard rule 2 (Phase 7, lead):** core/ui_helpers.py is folded into core/theme.py so that streamlit lives only in app.py, pages/ and core/theme.py.
 - D23 Each solver converts its plan to plain dicts before calling the verifier, so the verifier never needs `core.models`.
 
 ## Public signatures (one line each)
