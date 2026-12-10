@@ -64,3 +64,89 @@ def test_three_outcomes_are_distinct(inputs, settings, one_day_settings):
     big_inputs, big_settings = dataset_to_inputs(generate_dataset(250, seed=5))
     limited = solve_plain(big_inputs, big_settings, time_limit_seconds=0.0).outcome
     assert len({good, impossible, limited}) == 3
+
+
+# ---------------------------------------------------------------------------
+# Seating outcomes (S7 and OUTCOMES section)
+# ---------------------------------------------------------------------------
+
+from conftest import D1, D2, D3, S0, S2, build_inputs, build_timetable, make_entry  # noqa: E402
+from core.models import Room  # noqa: E402
+
+
+# Imported lazily so the timetable tests above still collect if the module is broken.
+def seat_plain(*args, **kwargs):
+    from core.seating_backtracking import solve_plain
+    return solve_plain(*args, **kwargs)
+
+
+def seat_mrv_fc(*args, **kwargs):
+    from core.seating_backtracking import solve_mrv_fc
+    return solve_mrv_fc(*args, **kwargs)
+
+
+SEATING_SOLVERS = [("plain", seat_plain), ("mrv_fc", seat_mrv_fc)]
+
+
+def one_bad_session_case():
+    """R101 only (7 seats). Session D1 09:00 holds C2 + C3 (8 students) -> too many.
+
+    The other sessions (C1 on D2 with 5, C4 and C5 later) fit, so only one session fails.
+    """
+    inputs = build_inputs()
+    inputs.rooms = [Room("B1", "R101", 0, 3, 4)]
+    inputs.blocked = [b for b in inputs.blocked if b.room_id == "R101"]
+    timetable = [make_entry("C2", D1, 0, S0, 120, 4), make_entry("C3", D1, 0, S0, 90, 4),
+                 make_entry("C1", D2, 0, S0, 120, 5), make_entry("C4", D2, 2, S2, 60, 4),
+                 make_entry("C5", D3, 0, S0, 60, 2)]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("method,solver", SEATING_SOLVERS, ids=IDS)
+def test_one_failing_session_blocks_whole_release(method, solver):
+    """S7: one over-full session means no plan at all, and the report names it."""
+    inputs, timetable = one_bad_session_case()
+    result = solver(inputs, timetable, gap=1, time_limit_seconds=20)
+    assert result.outcome != "verified"
+    assert result.plan is None
+    assert result.violations
+    text = " ".join(str(v) for v in result.violations)
+    assert "2026-01-12 09:00" in text
+    assert "2026-01-13" not in text  # the fine sessions are not blamed
+
+
+@pytest.mark.parametrize("method,solver", SEATING_SOLVERS, ids=IDS)
+def test_flagged_exceed_accessible_seats_proven_infeasible(method, solver):
+    """Three flagged students in C1 but the accessible room has only 2 usable seats."""
+    inputs = build_inputs()
+    for student in inputs.students:
+        if student.roll_no in ("001", "002", "003"):
+            student.requires_accessible_ground_floor = True
+    inputs.rooms = [Room("B1", "R101", 0, 3, 1), Room("B1", "R201", 1, 5, 3),
+                    Room("B2", "R001", 0, 3, 3)]
+    inputs.blocked = []
+    timetable = build_timetable(inputs)
+    result = solver(inputs, timetable, gap=1, time_limit_seconds=20)
+    assert result.outcome == "proven_infeasible"
+    assert result.plan is None
+    assert "2026-01-12 09:00" in " ".join(str(v) for v in result.violations)
+
+
+@pytest.mark.parametrize("method,solver", SEATING_SOLVERS, ids=IDS)
+def test_seating_search_limit_with_zero_time(method, solver):
+    inputs = build_inputs()
+    result = solver(inputs, build_timetable(inputs), gap=1, time_limit_seconds=0)
+    assert result.outcome == "search_limit"
+    assert result.plan is None
+
+
+@pytest.mark.parametrize("method,solver", SEATING_SOLVERS, ids=IDS)
+def test_seating_outcome_allowed_and_plan_only_when_verified(method, solver):
+    good = build_inputs()
+    bad, bad_timetable = one_bad_session_case()
+    for inputs, timetable, limit in ((good, build_timetable(good), 20),
+                                     (bad, bad_timetable, 20),
+                                     (good, build_timetable(good), 0)):
+        result = solver(inputs, timetable, gap=1, time_limit_seconds=limit)
+        assert result.outcome in ALL_OUTCOMES
+        assert (result.plan is not None) == (result.outcome == "verified")

@@ -16,7 +16,8 @@ Two solvers share the same small helpers:
   solve_mrv_fc - picks the most constrained course first (MRV), crosses out slots that
                  became impossible after every choice (forward checking), and keeps
                  searching for cheaper timetables (branch-and-bound) until the search
-                 space is exhausted or the time limit is reached (D16).
+                 space is exhausted, no better timetable has turned up for
+                 PATIENCE_SECONDS, or the time limit is reached (D16, refined in Phase 3).
 
 Every plan is checked by core/verifier.py before it is returned (hard rule 3).
 The verifier never imports this file; this file imports the verifier.
@@ -31,6 +32,13 @@ from core.sessions import all_sessions, campus_capacity, exam_end, session_start
 from core.verifier import verify_timetable
 
 ONE_DAY = timedelta(days=1)
+
+# D16 refinement (lead decision, Phase 3): once MRV + FC has a valid timetable it keeps
+# improving it only while improvements keep coming. If no cheaper timetable is found for
+# this many seconds it stops. Why: on realistic data branch-and-bound can rarely PROVE the
+# best timetable is optimal (the tree is too big), so without this rule every run would
+# last the full time limit, and the user would wait a minute for little or no gain.
+PATIENCE_SECONDS = 5.0
 
 
 # ===========================================================================
@@ -331,7 +339,8 @@ def make_result(method, best, inputs, settings, run, started):
     """
     stats = {"nodes": run["nodes"], "best_cost": run["best_cost"],
              "exhausted": run["exhausted"], "solutions_found": run["solutions"],
-             "first_solution_seconds": run["first_solution_seconds"]}
+             "first_solution_seconds": run["first_solution_seconds"],
+             "stopped_by": stopped_by(run)}
     if best is not None:
         plan = build_entries(best, inputs, settings)
         violations = verify_timetable(to_raw_inputs(inputs, settings), timetable_to_dicts(plan))
@@ -352,10 +361,15 @@ def make_result(method, best, inputs, settings, run, started):
 
 
 def new_run(time_limit_seconds, started):
-    """The search counters shared by both solvers."""
+    """The search counters shared by both solvers.
+
+    last_improvement is the clock time of the last cheaper timetable (used by the
+    patience rule of MRV + FC); patience_hit records that the patience rule stopped it.
+    """
     return {"deadline": started + max(0.0, float(time_limit_seconds)), "nodes": 0,
             "stopped": False, "exhausted": False, "solutions": 0, "best_cost": None,
-            "first_solution_seconds": None, "started": started, "why": None}
+            "first_solution_seconds": None, "started": started, "why": None,
+            "last_improvement": None, "patience_hit": False}
 
 
 def out_of_time(run):
@@ -363,6 +377,31 @@ def out_of_time(run):
     if clock.perf_counter() >= run["deadline"]:
         run["stopped"] = True
     return run["stopped"]
+
+
+def out_of_patience(run):
+    """D16 refinement: True once a timetable exists and no cheaper one has been found
+    for PATIENCE_SECONDS. Like the time limit, it is remembered so every level stops."""
+    if run["stopped"]:
+        return True
+    if run["last_improvement"] is None:
+        return False            # no timetable yet: keep searching until the time limit
+    if clock.perf_counter() - run["last_improvement"] >= PATIENCE_SECONDS:
+        run["stopped"] = True
+        run["patience_hit"] = True
+    return run["stopped"]
+
+
+def stopped_by(run):
+    """Why the search ended, for the stats: "exhausted", "patience" or "time_limit"
+    (plain backtracking also has "first_solution": it stops at its first timetable)."""
+    if run.get("first_only"):
+        return "first_solution"
+    if run["exhausted"]:
+        return "exhausted"
+    if run["patience_hit"]:
+        return "patience"
+    return "time_limit"
 
 
 def impossible_before_search(ctx):
@@ -394,6 +433,7 @@ def record_solution(run, assignment, ctx):
     if run["first_solution_seconds"] is None:
         run["first_solution_seconds"] = clock.perf_counter() - run["started"]
     run["best_cost"] = partial_cost(assignment, ctx)
+    run["last_improvement"] = clock.perf_counter()
     return dict(assignment["slot_of"])
 
 
@@ -422,6 +462,7 @@ def solve_plain(inputs, settings, time_limit_seconds=60):
     best = None
     if found:
         best = record_solution(run, assignment, ctx)
+        run["first_only"] = True
     elif not run["stopped"]:
         run["exhausted"] = True                # every branch was tried
     return make_result("plain", best, inputs, settings, run, started)
@@ -459,8 +500,10 @@ def solve_mrv_fc(inputs, settings, time_limit_seconds=60):
     """Backtracking with MRV, forward checking and branch-and-bound on the T6 cost.
 
     Hard rules T2-T5 are never broken; among valid timetables it keeps the cheapest one
-    found (T6). Stops when the search space is exhausted (the best plan is then optimal)
-    or at the time limit (the best plan so far is still verified, D16).
+    found (T6). Stops when the search space is exhausted (the best plan is then optimal),
+    when no cheaper timetable has been found for PATIENCE_SECONDS (patience rule), or at
+    the time limit; with a plan in hand the outcome is still verified (D16).
+    stats["stopped_by"] records which of the three ended the run.
     Output: SolverResult with method "mrv_fc".
     """
     started = clock.perf_counter()
@@ -565,9 +608,10 @@ def mrv_search(assignment, domains, ctx, run, search):
     goes down when courses are added), so we stop exploring it.
     Value order: try the slot that raises the T6 cost the least first, so good
     timetables are found early and the bound starts pruning sooner.
+    Stops at the time limit, or by the patience rule once a timetable exists.
     """
     run["nodes"] += 1
-    if out_of_time(run):
+    if out_of_time(run) or out_of_patience(run):
         return
     unassigned = search["unassigned"]
     if not unassigned:

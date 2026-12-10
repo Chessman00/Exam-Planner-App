@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **3 — Seating solvers**
+Current phase: **4 — Genetic algorithms**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -9,7 +9,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 | 0 | Plan, decisions, signatures | lead | done (defaults accepted) |
 | 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | done, 78 tests green |
 | 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | done, 136 tests green |
-| 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | not started |
+| 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | done, 166 tests green |
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | not started |
 | 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | not started |
 | 6 | Benchmark + README | core-builder | not started |
@@ -95,7 +95,7 @@ D8 day sheets named YYYY-MM-DD.
 ### core/seating_backtracking.py
 - `solve_plain(inputs: ExamInputs, timetable: list[TimetableEntry], gap: int = 1, time_limit_seconds: float = 60) -> SolverResult`
 - `solve_mrv_fc(inputs, timetable, gap=1, time_limit_seconds=60) -> SolverResult`
-- `seat_students_in_order(...)` helper — S5/S6 fill given a room-pattern assignment.
+- Helpers reused by the GA: `group_sessions(timetable)`, `build_seating_context(inputs, gap)`, `new_session_state(...)`, `room_plans_for_session(room_info, state)`, `fill_counts(...)`, `apply_plan`/`undo_plan`, `session_problem` (sound pre-checks), `materialise_session(state, ctx)` (S5/S6 placement), `seating_stats`.
 
 ### core/seating_ga.py
 - `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None) -> SolverResult`
@@ -149,6 +149,7 @@ Phase 1 (in progress): core/models.py, core/sessions.py (lead), requirements.txt
 ## Test status
 After Phase 1: `pytest -q` -> 78 passed (sessions 21, validate_input 24, verifier 33).
 After Phase 2: 136 passed.
+After Phase 3: 166 passed.
 
 ## Phase 1 notes (handoff)
 - validate_input: `validate_all(files)` with files = {"buildings","rooms","blocked","courses","students": source, "attendance": {code: source}}; returns (ExamInputs, []) or (None, errors). Also validate_courses_table(df), validate_timetable_upload(source, file_name, course_codes=None) (CSV or this app's xlsx), csv_templates() -> {file_name: bytes}.
@@ -165,3 +166,10 @@ None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole pr
 - clash: find_clashes(inputs, settings, timetable, skipped=()), apply_choice(inputs, settings, timetable, skipped, course_code, choice), timetable_readiness(inputs, settings), seating_readiness(inputs, timetable, gap=1). Cross-checked against verify_timetable on 600 random timetables.
 - Lead fixed one test (test_scheduler.py T2 start test) that assumed all_sessions returned Session objects; test_sessions.py (and PROGRESS) define (date, index) tuples. The assertion itself is unchanged.
 - Known issue -> Phase 3 fix (lead decision, refines D16): on generated data MRV+FC's branch-and-bound cannot prove optimality and runs to the time limit. Add a patience rule: stop improving once no better timetable has been found for 5 seconds (stats["stopped_by"] = "exhausted" | "patience" | "time_limit").
+
+## Phase 3 notes (handoff)
+- Seating solvers share `solve_all_sessions(method, ...)`: all sessions, one deadline, stop at first failing session; violations name the session "YYYY-MM-DD HH:MM" and say nothing was released (S7).
+- S6 reserve in the greedy fill: in a non-accessible room a course may take only remaining − (its flagged students still without an accessible place). Plain checks the flagged rule once the last accessible room (in room order) has its plan.
+- Duplicate-effect plans for one room are merged (lowest start row kept). "Proven infeasible" is over the room-plan space with the greedy fill.
+- Scheduler MRV+FC now has PATIENCE_SECONDS = 5; stats["stopped_by"] in exhausted / patience / time_limit (plain: first_solution).
+- Timings: 500 students MRV+FC seating ≈0.5 s; plain seating 2.6–31 s (may hit 30 s benchmark limit — expected baseline weakness).
