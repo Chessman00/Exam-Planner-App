@@ -82,7 +82,7 @@ alternating A-B-A-B; **S4** one empty row between occupied rows (gap setting, de
 **S6** flagged students only in ground-floor rooms of a building with a ramp and medical
 assistance; **S7** all sessions in one run, nothing released unless every session verifies.
 
-## Decisions D1-D23 in plain words
+## Decisions D1-D24 in plain words
 
 * **D1** A session is (date, session number). Two exams of one student on a day must be at least 2 session numbers apart.
 * **D2** "Consecutive days" means calendar-adjacent exam dates; each affected student is counted once.
@@ -103,10 +103,15 @@ assistance; **S7** all sessions in one run, nothing released unless every sessio
 * **D17** T6 defaults: alpha = 1, beta = 1 (editable in timetable step 2).
 * **D18** The scheduler's capacity check uses gap 1; seating readiness reports any session that no longer fits a larger gap.
 * **D19** For an uploaded timetable, seating checks only: each course once, no overlapping exams for a student, no student with 3+ exams a day. Overlapping sessions on one date are rejected.
-* **D20** Flags are `true`/`false` (any case); dates `YYYY-MM-DD`; times `HH:MM`; room floor 0 <= floor < building floors; an empty or missing attendance file is an error; duplicate roll_no in a file is an error.
+* **D20** Flags are `true`/`false` (any case); dates `YYYY-MM-DD`; times `HH:MM`; room floor 0 <= floor < building floors; an empty or missing attendance file is an error; duplicate roll_no in a file is an error. Amended: duplicate rows in `blocked.csv` are errors; a student with no courses is allowed silently.
 * **D21** Benchmark: 50/100/250/500 students, 5 seeds each, 30 s per run. Seat utilisation = seated students / non-blocked seats in the rooms actually used.
 * **D22** Name order uses `str.casefold()`. The "Students" column in the timetable Excel is the enrolment count.
 * **D23** Each solver converts its plan to plain dictionaries before calling the verifier, so the verifier never needs `core.models`.
+* **D24** In one session the number of courses that have at least one flagged student must be at most 2 x the number of accessible rooms (a room hosts at most 2 courses). This is a necessary condition for S6, added to the T5 check in the solvers, clash/readiness checks and the verifier.
+
+## Benchmark results
+
+(To be filled in by the lead.)
 
 ## How each algorithm works
 
@@ -169,7 +174,7 @@ When a solver and the verifier disagree, the verifier wins.
 * `clash.py` - T7 clash finding and fixing (every valid slot for a broken exam, move or skip) and the readiness checks of both tools.
 * `verifier.py` - the independent checker for timetables (T2-T5) and seatings (S2-S6).
 * `excel_export.py` - builds `timetable.xlsx`, `seating.xlsx` (Summary sheet first, one sheet per day, bold course headings, frozen header, no accessibility flags) and `run_report.txt`.
-* `theme.py` - colours, CSS, sidebar, stepper and other shared UI components (the only core module that uses streamlit).
+* `theme.py` - colours, CSS, sidebar, stepper and other shared UI components (streamlit is used only in `app.py`, `pages/` and `core/theme.py`).
 * `ui_helpers.py` - small helpers for the pages, e.g. the Load sample data logic and file/table converters.
 * `user_guide.py` - all guide, help, glossary and step text in one place so wording is easy to edit.
 
@@ -189,7 +194,7 @@ When a solver and the verifier disagree, the verifier wins.
 
 ### Project-management files
 * `CLAUDE.md` - the short project rules loaded into every Claude Code session (audience, hard engineering rules, decisions D1-D8).
-* `PROGRESS.md` - the running log: phase plan, decisions D1-D23, function signatures, notes handed from one phase to the next.
+* `PROGRESS.md` - the running log: phase plan, decisions D1-D24, function signatures, notes handed from one phase to the next.
 * `PHASE_PROMPTS.md` - the prompt for each build phase and how the agent team is used.
 * `docs/SPEC.md` - the full requirements.
 * `.claude/agents/` - the definitions of the helper agents: `core-builder` (data layer, benchmark, README), `test-engineer` (tests), `solver-engineer` (solvers, GA, clashes), `verifier-auditor` (verifier and final audit), `ui-builder` (Streamlit pages), `viva-coach` (read-only viva quizzing).

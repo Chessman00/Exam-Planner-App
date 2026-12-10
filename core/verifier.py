@@ -363,6 +363,7 @@ def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1):
       - enrolment <= sum over rooms of the best usable seats (gap 1 by default, D18),
       - flagged students <= the same kind of seats in accessible rooms only (S6),
       - number of courses <= 2 x number of rooms (S3 allows 2 courses per room).
+    The D24 part of T5 (flagged courses vs accessible rooms) is check_t5_flagged_courses.
     This is a NECESSARY condition only: passing it does not prove a seating exists.
     The seating verifier is the final judge.
     """
@@ -407,6 +408,48 @@ def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1):
     return violations
 
 
+def check_t5_flagged_courses(rows, raw_inputs, attendance, students):
+    """T5 (D3 extended by D24): flagged courses per session must fit the accessible rooms.
+
+    VERIFIER CHANGE (hard rule 8): this check was added because decision D24 extends the
+    D3 capacity check; it is consistent with docs/SPEC.md (it follows from S3 + S6), it
+    does not contradict it.
+
+    Why: a flagged student may only sit in an accessible room (S6), and one room holds
+    at most 2 courses (S3). So in one session, the number of courses with at least one
+    flagged student must be <= 2 x the number of accessible rooms. Every accessible room
+    counts (floor 0, building with ramp AND medical assistance), whatever its seat count.
+    Like the rest of T5 this is a NECESSARY condition only; the seating verifier is the
+    final judge.
+
+    Inputs: rows (read timetable rows), raw_inputs, attendance {course: rolls},
+    students {roll: {"name", "flagged"}}.
+    Output: list of T5 violation dicts, one per session that breaks the limit.
+    """
+    violations = []
+    rooms = read_rooms(raw_inputs)
+    accessible_count = len(accessible_room_keys(raw_inputs, rooms))
+
+    sessions = {}
+    for row in rows:
+        sessions.setdefault((row["date"], row["start"]), []).append(row["course"])
+
+    for (day, start) in sorted(sessions):
+        flagged_courses = set()
+        for code in sessions[(day, start)]:
+            for roll in attendance.get(code, []):
+                if roll in students and students[roll]["flagged"]:
+                    flagged_courses.add(code)
+                    break   # one flagged student is enough to mark the course
+        if len(flagged_courses) > 2 * accessible_count:
+            violations.append(make_violation("T5", session_label(day, start), "", (
+                "This session has %d courses with students who need an accessible "
+                "ground-floor seat, but %d accessible rooms can hold at most %d courses "
+                "(%s)." % (len(flagged_courses), accessible_count, 2 * accessible_count,
+                           ", ".join(sorted(flagged_courses))))))
+    return violations
+
+
 def verify_timetable(raw_inputs, timetable, skipped=()):
     """Check a timetable against T2-T5, recomputed from the raw inputs.
 
@@ -427,6 +470,7 @@ def verify_timetable(raw_inputs, timetable, skipped=()):
     violations += check_t4_daily_limit(student_exams)
     violations += check_t4_session_gap(student_exams, settings, durations)
     violations += check_t5_capacity(rows, raw_inputs, attendance, students)
+    violations += check_t5_flagged_courses(rows, raw_inputs, attendance, students)
     return violations
 
 

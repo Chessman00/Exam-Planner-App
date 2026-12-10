@@ -89,8 +89,6 @@ def timetable_xlsx(timetable, skipped):
     if skipped:
         lines.append([])
         lines.append(("Skipped exams", ", ".join(skipped)))
-        for code in skipped:
-            lines.append(("Skipped", code))
     _summary_sheet(workbook, "Exam timetable", lines)
 
     for day in days:
@@ -136,8 +134,26 @@ def seating_xlsx(timetable, seating):
     return _to_bytes(workbook)
 
 
-def run_report_txt(result, tool, clash_count=0, clashes_fixed=0):
-    """run_report.txt: method, outcome, duration, clashes, verification (EXCEL OUTPUT)."""
+def _reason_text(item):
+    """Plain text for one violation or failure reason (dict, string or other)."""
+    if isinstance(item, dict):
+        detail = str(item.get("detail") or item.get("message") or "").strip()
+        session = str(item.get("session") or "").strip()
+        rule = str(item.get("rule") or "").strip()
+        text = (session + ": " if session and detail else session) + detail
+        if not text:
+            text = ", ".join(str(v) for v in item.values() if v)
+        return (rule + " - " if rule else "") + text
+    return str(item)
+
+
+def _is_verifier_violation(item):
+    """True when the item is a verifier violation (a dict with a rule code)."""
+    return isinstance(item, dict) and bool(item.get("rule"))
+
+
+def run_report_txt(result, tool, clash_count=0, clashes_fixed=0, skipped=()):
+    """run_report.txt: method, outcome, duration, clashes, skipped exams (D15), verification."""
     violations = list(result.violations or [])
     lines = [
         "Smart Exam Planner - run report",
@@ -148,12 +164,20 @@ def run_report_txt(result, tool, clash_count=0, clashes_fixed=0):
         "Clashes found: %d" % clash_count,
         "Clashes fixed: %d" % clashes_fixed,
     ]
+    if skipped:
+        lines.append("Skipped exams: " + ", ".join(str(c) for c in skipped))
     if result.outcome == "verified":
         lines.append("Verification: passed (0 violations)")
-    else:
+    elif violations and all(_is_verifier_violation(v) for v in violations):
         lines.append("Verification: %d violation(s)" % len(violations))
         for item in violations[:5]:
-            lines.append("  - " + str(item))
+            lines.append("  - " + _reason_text(item))
+    elif violations:
+        lines.append("Reason(s):")
+        for item in violations[:5]:
+            lines.append("  - " + _reason_text(item))
+    else:
+        lines.append("Verification: not passed (no plan was released)")
     if result.stats:
         lines.append("Key stats:")
         for key, value in result.stats.items():

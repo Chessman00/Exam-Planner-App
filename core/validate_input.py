@@ -87,7 +87,7 @@ def read_csv_as_text(source, file_name, required_columns):
             if hasattr(source, "seek"):
                 source.seek(0)
             frame = pd.read_csv(source, dtype=str, keep_default_na=False,
-                                encoding="utf-8-sig")
+                                encoding="utf-8-sig", index_col=False)
     except pd.errors.EmptyDataError:
         return None, [make_error(file_name, 1, "", "The file is empty.",
                                  "Add a header row: " + ", ".join(required_columns) + ".")]
@@ -95,7 +95,7 @@ def read_csv_as_text(source, file_name, required_columns):
         return None, [make_error(file_name, "", "", "The file could not be read (" +
                                  str(problem)[:80] + ").",
                                  "Save it again as a plain CSV file (UTF-8) and upload it.")]
-    frame = clean_frame(frame)
+    frame = clean_frame(frame).reset_index(drop=True)
     errors = []
     for column in required_columns:
         if column not in frame.columns:
@@ -197,7 +197,8 @@ def validate_rooms(source, buildings, file_name="rooms.csv"):
                                          "Give each room in a building its own id."))
             seen.add((building_id, room_id))
         floor = check_number(record["floor"], file_name, row, "floor", 0, errors)
-        if known and floor is not None and floor >= floors_of[building_id]:
+        if (known and floor is not None and floors_of[building_id] is not None
+                and floor >= floors_of[building_id]):
             errors.append(make_error(
                 file_name, row, "floor",
                 "Floor " + str(floor) + " does not exist in " + building_id +
@@ -241,7 +242,13 @@ def validate_blocked(source, rooms, file_name="blocked.csv"):
                                      str(room.columns) + " columns).",
                                      "Use a column from 1 to " + str(room.columns) + "."))
         elif seat_row is not None and seat_col is not None:
-            if (key, seat_row, seat_col) not in seen:
+            if (key, seat_row, seat_col) in seen:
+                errors.append(make_error(
+                    file_name, row, "row",
+                    "Seat row " + str(seat_row) + ", column " + str(seat_col) + " of " +
+                    key[0] + "/" + key[1] + " is listed twice.",
+                    "Remove the duplicate row."))
+            else:
                 blocked.append(BlockedSeat(key[0], key[1], seat_row, seat_col))
             seen.add((key, seat_row, seat_col))
     return blocked, errors

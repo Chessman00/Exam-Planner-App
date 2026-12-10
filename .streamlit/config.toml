@@ -1,6 +1,8 @@
 [client]
 # We draw our own sidebar navigation (U2), so hide Streamlit's default page list.
 showSidebarNavigation = false
+# Offline local app: hide the Deploy button.
+toolbarMode = "minimal"
 
 [theme]
 primaryColor = "#1F4E79"

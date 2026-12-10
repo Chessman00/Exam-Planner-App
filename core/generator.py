@@ -98,18 +98,22 @@ def make_campus(rng, programmes, enrolment, flagged_count):
         buildings.append(Building("B3", "Annex", 3, False, False))
     need_seats = 1.5 * sum(max(len(enrolment[c]) for c in group) for group in programmes)
     need_access = 3 * flagged_count
+    need_access_rooms = -(-len(programmes) // 2) + 1   # D24: ceil(programmes / 2) + 1
     rooms, blocked = [], []
     while True:
-        capacity = {"total": 0, "access": 0}
+        capacity = {"total": 0, "access": 0, "access_rooms": 0}
         for room in rooms:
             seats = best_usable_seats(room, blocked_set_for_room(room, blocked))
             capacity["total"] += seats
             if is_accessible_room(room, buildings):
                 capacity["access"] += seats
+                capacity["access_rooms"] += 1
         if (capacity["total"] >= need_seats and capacity["access"] >= need_access
+                and capacity["access_rooms"] >= need_access_rooms
                 and len(rooms) >= len(programmes) and len(rooms) >= 2):
             return buildings, rooms, blocked
-        if capacity["access"] < need_access or not rooms:
+        if (capacity["access"] < need_access or capacity["access_rooms"] < need_access_rooms
+                or not rooms):
             building_id, floor = "B1", 0
         else:
             building_id, floor = rng.choice(buildings).building_id, rng.randint(0, 2)
