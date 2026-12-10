@@ -555,13 +555,11 @@ def step_review():
         report = run_report_txt(report_result, "Timetable Scheduler", state["tt_check_count"],
                                 state["tt_fixed_count"], skipped)
     else:
-        report_result = SolverResult(outcome_text, result.method, None,
+        report_result = SolverResult("not_verified", result.method, None,
                                      violations or clash_reasons(clashes),
                                      result.duration_seconds, result.stats)
         report = run_report_txt(report_result, "Timetable Scheduler", state["tt_check_count"],
                                 state["tt_fixed_count"], skipped)
-        report = report.replace("Outcome: %s (%s)" % (outcome_text, outcome_text),
-                                "Outcome: " + outcome_text)
     files = []
     if clean:
         files.append(("Timetable (Excel)", "timetable.xlsx", timetable_xlsx(timetable, skipped),

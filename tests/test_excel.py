@@ -229,3 +229,30 @@ def test_run_report_seating_tool(plans):
     text = run_report_txt(plans[1], "Seating Arrangement", 0, 0)
     assert "Seating Arrangement" in text
     assert "verified" in text.lower()
+
+
+def test_run_report_includes_clashes_fixed_and_skipped(plans):
+    text = run_report_txt(plans[0], "Timetable Scheduler", 5, 3, skipped=["C4", "C5"])
+    lowered = text.lower()
+    assert re.search(r"clashes fixed\D*3", lowered)
+    assert "skipped" in lowered and "C4" in text and "C5" in text
+
+
+def failed_results():
+    """Real solver results for search_limit and proven_infeasible (not hand-made)."""
+    from conftest import build_inputs, build_settings
+    from core.scheduler_backtracking import solve_plain
+    inputs, settings = build_inputs(), build_settings()
+    limit = solve_plain(inputs, settings, time_limit_seconds=0)
+    settings.dates = settings.dates[:1]
+    infeasible = solve_plain(inputs, settings, time_limit_seconds=20)
+    return {"search_limit": limit, "proven_infeasible": infeasible}
+
+
+@pytest.mark.parametrize("outcome", ["search_limit", "proven_infeasible"])
+def test_run_report_failed_run_says_reason_not_passed(outcome):
+    result = failed_results()[outcome]
+    assert result.outcome == outcome
+    text = run_report_txt(result, "Timetable Scheduler", 0, 0)
+    assert "Reason" in text
+    assert "passed" not in text.lower()

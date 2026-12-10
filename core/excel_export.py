@@ -23,6 +23,7 @@ OUTCOME_TEXT = {
     "invalid_input": "Invalid input — no search was run",
     "proven_infeasible": "Proven infeasible — the full search found no valid plan",
     "search_limit": "Search limit reached — no verified plan found in time",
+    "not_verified": "Not verified — clashes remain",
 }
 
 
@@ -147,11 +148,6 @@ def _reason_text(item):
     return str(item)
 
 
-def _is_verifier_violation(item):
-    """True when the item is a verifier violation (a dict with a rule code)."""
-    return isinstance(item, dict) and bool(item.get("rule"))
-
-
 def run_report_txt(result, tool, clash_count=0, clashes_fixed=0, skipped=()):
     """run_report.txt: method, outcome, duration, clashes, skipped exams (D15), verification."""
     violations = list(result.violations or [])
@@ -168,16 +164,12 @@ def run_report_txt(result, tool, clash_count=0, clashes_fixed=0, skipped=()):
         lines.append("Skipped exams: " + ", ".join(str(c) for c in skipped))
     if result.outcome == "verified":
         lines.append("Verification: passed (0 violations)")
-    elif violations and all(_is_verifier_violation(v) for v in violations):
-        lines.append("Verification: %d violation(s)" % len(violations))
-        for item in violations[:5]:
-            lines.append("  - " + _reason_text(item))
-    elif violations:
-        lines.append("Reason(s):")
-        for item in violations[:5]:
-            lines.append("  - " + _reason_text(item))
     else:
-        lines.append("Verification: not passed (no plan was released)")
+        lines.append("Verification: NOT verified — no plan was released")
+        if violations:
+            lines.append("Reason(s):")
+            for item in violations[:5]:
+                lines.append("  - " + _reason_text(item))
     if result.stats:
         lines.append("Key stats:")
         for key, value in result.stats.items():

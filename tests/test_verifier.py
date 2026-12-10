@@ -272,3 +272,111 @@ def test_s6_flagged_student_in_building_without_ramp(raw_seating_inputs, timetab
                                                      seating_dicts):
     row_of(seating_dicts, "C1", "002").update(building_id="B2", room_id="R001", row=1, column=1)
     assert "S6" in rules_of(verify_seating(raw_seating_inputs, timetable_dicts, seating_dicts))
+
+
+# ---------------------------------------------------------------------------
+# D24: flagged courses per session (T5)
+# ---------------------------------------------------------------------------
+
+def test_t5_flagged_courses_exceed_twice_accessible_rooms():
+    """Only B1/R101 is accessible, so at most 2 courses with flagged students per session.
+    C2 (006), C3 (009) and C5 (004) are disjoint and share one session -> T5."""
+    inputs = build_inputs()
+    for student in inputs.students:
+        student.requires_accessible_ground_floor = student.roll_no in ("004", "006", "009")
+    raw = to_raw_inputs(inputs, build_settings())
+    timetable = [make_entry("C2", D1, 0, S0, 120, 4), make_entry("C3", D1, 0, S0, 90, 4),
+                 make_entry("C5", D1, 0, S0, 60, 2)]
+    violations = verify_timetable(raw, timetable_to_dicts(timetable), skipped=("C1", "C4"))
+    assert "T5" in rules_of(violations)
+    assert any("accessible" in v["detail"] for v in violations if v["rule"] == "T5")
+    # two flagged courses in the session are fine
+    ok = verify_timetable(raw, timetable_to_dicts(timetable[:2]), skipped=("C1", "C4", "C5"))
+    assert "T5" not in rules_of(ok)
+
+
+# ---------------------------------------------------------------------------
+# More seating (S2, S5)
+# ---------------------------------------------------------------------------
+
+def test_s2_room_double_booked_by_overlapping_sessions(raw_seating_inputs, timetable_dicts,
+                                                       seating_dicts):
+    """C1 (09:00-11:00) and C2 moved to 10:00 both use B1/R101 on D1 -> S2."""
+    entry_of(timetable_dicts, "C2").update(start="10:00", end="12:00")
+    for row in seating_dicts:
+        if row["course_code"] == "C2":
+            row["start"] = "10:00"
+    violations = verify_seating(raw_seating_inputs, timetable_dicts, seating_dicts)
+    assert "S2" in rules_of(violations)
+    assert any("overlap" in v["detail"] for v in violations)
+
+
+def test_s2_name_mismatch(raw_seating_inputs, timetable_dicts, seating_dicts):
+    row_of(seating_dicts, "C1", "001")["name"] = "Somebody Else"
+    assert "S2" in rules_of(verify_seating(raw_seating_inputs, timetable_dicts, seating_dicts))
+
+
+def test_s2_seat_outside_room_grid(raw_seating_inputs, timetable_dicts, seating_dicts):
+    row_of(seating_dicts, "C1", "005").update(row=9, column=9)   # R101 is 3 x 4
+    assert "S2" in rules_of(verify_seating(raw_seating_inputs, timetable_dicts, seating_dicts))
+
+
+def test_s2_unknown_room(raw_seating_inputs, timetable_dicts, seating_dicts):
+    row_of(seating_dicts, "C1", "005").update(room_id="R999")
+    assert "S2" in rules_of(verify_seating(raw_seating_inputs, timetable_dicts, seating_dicts))
+
+
+def single_block_inputs(raw_seating_inputs):
+    """Only B1/R101 with seat (1,2) blocked; C5 (students 004, 005) alone on D1 09:00."""
+    raw = copy.deepcopy(raw_seating_inputs)
+    raw["blocked"] = [{"building_id": "B1", "room_id": "R101", "row": 1, "column": 2}]
+    timetable = [{"course_code": "C5", "date": "2026-01-12", "start": "09:00", "end": "10:00"}]
+    return raw, timetable
+
+
+def seats_of(*cells):
+    people = [("004", "dave Evans"), ("005", "Eve Adams")]
+    return [{"date": "2026-01-12", "start": "09:00", "course_code": "C5",
+             "building_id": "B1", "room_id": "R101", "row": r, "column": c,
+             "roll_no": roll, "name": name}
+            for (r, c), (roll, name) in zip(cells, people)]
+
+
+def test_s5_block_skipping_blocked_seat_is_valid(raw_seating_inputs):
+    raw, timetable = single_block_inputs(raw_seating_inputs)
+    assert verify_seating(raw, timetable, seats_of((1, 1), (1, 3))) == []
+
+
+def test_s5_block_not_skipping_blocked_seat_is_a_violation(raw_seating_inputs):
+    raw, timetable = single_block_inputs(raw_seating_inputs)
+    # sits on the blocked seat (1,2): not allowed
+    assert verify_seating(raw, timetable, seats_of((1, 1), (1, 2)))
+    # leaves the usable seat (1,3) empty and jumps to (1,4): fill rule S5 broken
+    assert "S5" in rules_of(verify_seating(raw, timetable, seats_of((1, 1), (1, 4))))
+
+
+# ---------------------------------------------------------------------------
+# Independence (hard rule 2): only core/theme.py may import streamlit
+# ---------------------------------------------------------------------------
+
+def test_core_modules_do_not_import_streamlit():
+    core_dir = VERIFIER_PATH.parent
+    checked = 0
+    for path in sorted(core_dir.glob("*.py")):
+        if path.name == "theme.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            assert all(n.split(".")[0] != "streamlit" for n in names), path.name
+        checked += 1
+    assert checked > 5
+
+
+def test_ui_helpers_module_no_longer_exists():
+    assert not (VERIFIER_PATH.parent / "ui_helpers.py").exists()

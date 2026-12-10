@@ -171,3 +171,56 @@ def test_seating_readiness_session_over_capacity(inputs, timetable):
     bad = replace_entry(timetable, "C3", make_entry("C3", D1, 2, S2, 90, 4))
     bad = replace_entry(bad, "C2", make_entry("C2", D1, 2, S2, 120, 4))  # 8 students > 6
     assert errors(seating_readiness(small, bad, gap=1))
+
+
+# ---------------------------------------------------------------------------
+# Uploaded entries (T2) and D24
+# ---------------------------------------------------------------------------
+
+from core.models import TimetableEntry  # noqa: E402
+
+
+def uploaded(code, day, start, end):
+    """An uploaded entry: session_index -1 and student_count 0 until clash fills them."""
+    return TimetableEntry(code, day, -1, start, end, 0)
+
+
+def test_uploaded_end_not_start_plus_duration_is_t2(inputs, settings, timetable):
+    # C1 lasts 120 minutes, but the upload says 09:00-10:00
+    bad = replace_entry(timetable, "C1", uploaded("C1", D1, S0, time(10, 0)))
+    clashes = find_clashes(inputs, settings, bad)
+    assert any(c["rule"] == "T2" and c["course_code"] == "C1" for c in clashes)
+
+
+def test_exam_at_2300_for_120_minutes_is_t2_without_exception(inputs, settings, timetable):
+    bad = replace_entry(timetable, "C1", uploaded("C1", D1, time(23, 0), time(1, 0)))
+    clashes = find_clashes(inputs, settings, bad)     # must not raise
+    assert any(c["rule"] == "T2" and c["course_code"] == "C1" for c in clashes)
+
+
+def test_applying_a_listed_valid_slot_clears_the_upload_clash(inputs, settings, timetable):
+    bad = replace_entry(timetable, "C1", uploaded("C1", D1, S0, time(10, 0)))
+    clash = [c for c in find_clashes(inputs, settings, bad)
+             if c["course_code"] == "C1" and c["rule"] == "T2"][0]
+    assert clash["valid_slots"]
+    new_timetable, _ = apply_choice(inputs, settings, bad, [], "C1", clash["valid_slots"][0])
+    assert not [c for c in find_clashes(inputs, settings, new_timetable)
+                if c["course_code"] == "C1"]
+
+
+def d24_case():
+    """One accessible room; C2, C3, C5 (each with a flagged student) in one session."""
+    inputs = build_inputs()
+    for student in inputs.students:
+        student.requires_accessible_ground_floor = student.roll_no in ("004", "006", "009")
+    timetable = [make_entry("C2", D1, 0, S0, 120, 4), make_entry("C3", D1, 0, S0, 90, 4),
+                 make_entry("C5", D1, 0, S0, 60, 2)]
+    return inputs, timetable
+
+
+def test_seating_readiness_reports_too_many_flagged_courses(inputs, timetable):
+    bad_inputs, bad_timetable = d24_case()
+    messages = seating_readiness(bad_inputs, bad_timetable)
+    assert [m for m in messages if m["level"] == "error" and "accessible" in m["message"]]
+    # two flagged courses in the session are fine
+    assert not errors(seating_readiness(bad_inputs, bad_timetable[:2]))

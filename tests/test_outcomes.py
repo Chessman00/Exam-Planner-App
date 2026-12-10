@@ -150,3 +150,36 @@ def test_seating_outcome_allowed_and_plan_only_when_verified(method, solver):
         result = solver(inputs, timetable, gap=1, time_limit_seconds=limit)
         assert result.outcome in ALL_OUTCOMES
         assert (result.plan is not None) == (result.outcome == "verified")
+
+
+# ---------------------------------------------------------------------------
+# D24: too many flagged courses for the accessible rooms
+# ---------------------------------------------------------------------------
+
+def d24_seating_case():
+    """One accessible room; C2, C3, C5 each have a flagged student and share a session."""
+    inputs = build_inputs()
+    for student in inputs.students:
+        student.requires_accessible_ground_floor = student.roll_no in ("004", "006", "009")
+    timetable = [make_entry("C2", D1, 0, S0, 120, 4), make_entry("C3", D1, 0, S0, 90, 4),
+                 make_entry("C5", D1, 0, S0, 60, 2)]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("method,solver", SEATING_SOLVERS, ids=IDS)
+def test_d24_seating_backtracking_proves_infeasible_quickly(method, solver):
+    import time as clock
+    inputs, timetable = d24_seating_case()
+    started = clock.perf_counter()
+    result = solver(inputs, timetable, gap=1, time_limit_seconds=20)
+    assert clock.perf_counter() - started < 5
+    assert result.outcome == "proven_infeasible"
+    assert result.plan is None
+
+
+def test_d24_seating_ga_reports_search_limit():
+    from core import seating_ga
+    inputs, timetable = d24_seating_case()
+    result = seating_ga.solve_ga(inputs, timetable, time_limit_seconds=2)
+    assert result.outcome == "search_limit"
+    assert result.plan is None

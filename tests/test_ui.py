@@ -321,3 +321,94 @@ def test_sample_data_seating_end_to_end(sample_run):
     labels = " ".join(download_labels(at)).lower()
     assert "seating.xlsx" in labels
     assert "run_report.txt" in labels
+
+
+# ---------------------------------------------------------------------------
+# Timetable page: Next after Submit, clashing step 7, failed run
+# ---------------------------------------------------------------------------
+
+from datetime import time as _time  # noqa: E402
+
+
+def form_submit(at, label):
+    for button in at.get("form_submit_button"):
+        if button.label.strip() == label:
+            return button
+    raise AssertionError("no form button " + label)
+
+
+def times_page():
+    """Timetable page at step 2 with fresh state."""
+    at = new_app(TT_PAGE)
+    at.session_state["tt_step"] = 2
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_next_enabled_after_valid_times_submit():
+    at = times_page()
+    assert find_button(at, "Next").disabled
+    form_submit(at, "Save times").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert not find_button(at, "Next").disabled
+
+
+def test_next_stays_disabled_after_end_before_start():
+    at = times_page()
+    start = [w for w in at.get("time_input") if w.label == "Day starts"][0]
+    end = [w for w in at.get("time_input") if w.label == "Day ends"][0]
+    start.set_value(_time(15, 0))
+    end.set_value(_time(10, 0))
+    form_submit(at, "Save times").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert find_button(at, "Next").disabled
+
+
+def sample_timetable_page():
+    """Sample data loaded and the timetable page open at step 1 with a verified run."""
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+    at.switch_page(TT_PAGE)
+    at.run()
+    click_next_until(at, "tt_step", 6)
+    choose_mrv(at, "tt_method")
+    set_time_limit(at, "tt_time_limit", 10)
+    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
+    assert at.session_state["tt_result"].outcome == "verified"
+    return at
+
+
+def test_step7_with_clashes_has_report_but_no_timetable_xlsx():
+    import dataclasses
+    at = sample_timetable_page()
+    timetable = [dataclasses.replace(e) for e in at.session_state["tt_timetable"]]
+    # put the first two exams on the same date and start so some rule must break
+    first = timetable[0]
+    for other in timetable[1:]:
+        other.date, other.start, other.end = first.date, first.start, first.end
+        other.session_index = first.session_index
+    at.session_state["tt_timetable"] = timetable
+    at.session_state["tt_step"] = 7
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["tt_clashes"], "the injected timetable should have clashes"
+    labels = " ".join(download_labels(at)).lower()
+    assert "timetable.xlsx" not in labels
+    assert "run_report.txt" in labels
+
+
+def test_failed_run_offers_report_and_no_timetable_xlsx():
+    from core.models import SolverResult
+    at = sample_timetable_page()
+    failed = SolverResult("search_limit", "plain", None,
+                          [{"rule": "T4", "session": "", "room": "",
+                            "detail": "Time ran out."}], 1.0, {})
+    at.session_state["tt_result"] = failed
+    at.session_state["tt_timetable"] = None
+    at.session_state["tt_step"] = 6
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    labels = " ".join(download_labels(at)).lower()
+    assert "run_report.txt" in labels
+    assert "timetable.xlsx" not in labels

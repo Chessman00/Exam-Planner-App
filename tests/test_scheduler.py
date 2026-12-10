@@ -135,3 +135,73 @@ def test_time_limit_respected(method, solver):
         check_plan(inputs, settings, result.plan)
     else:
         assert result.plan is None
+
+
+# ---------------------------------------------------------------------------
+# T6 beta term and D24 (flagged courses per session)
+# ---------------------------------------------------------------------------
+
+from datetime import time as _time  # noqa: E402
+
+from conftest import D1, D2, D3, S0, S2, build_inputs, make_entry  # noqa: E402
+
+
+def beta_only(settings):
+    settings.alpha, settings.beta = 0.0, 1.0
+    return settings
+
+
+def test_beta_two_exams_same_day_counts_student_once(inputs, settings):
+    """T6/D2: student 001 sits C1 and C2 on D1 (only shared student) -> cost 1."""
+    settings = beta_only(settings)
+    timetable = [make_entry("C1", D1, 0, S0, 120, 5), make_entry("C2", D1, 2, S2, 120, 4)]
+    assert timetable_cost(timetable, inputs, settings) == pytest.approx(1.0)
+
+
+def test_beta_adjacent_dates_count(inputs, settings):
+    """T6/D2: calendar-adjacent dates (D1, D2) count; D1 and D3 do not."""
+    settings = beta_only(settings)
+    adjacent = [make_entry("C1", D1, 0, S0, 120, 5), make_entry("C2", D2, 0, S0, 120, 4)]
+    apart = [make_entry("C1", D1, 0, S0, 120, 5), make_entry("C2", D3, 0, S0, 120, 4)]
+    assert timetable_cost(adjacent, inputs, settings) == pytest.approx(1.0)
+    assert timetable_cost(apart, inputs, settings) == pytest.approx(0.0)
+
+
+def test_beta_each_student_once_even_with_three_exams(inputs, settings):
+    """C1 and C2 on D1, C4 on D2: affected students are 001, 004, 005, 008 -> 4."""
+    settings = beta_only(settings)
+    timetable = [make_entry("C1", D1, 0, S0, 120, 5), make_entry("C2", D1, 2, S2, 120, 4),
+                 make_entry("C4", D2, 0, S0, 60, 4)]
+    assert timetable_cost(timetable, inputs, settings) == pytest.approx(4.0)
+
+
+def d24_inputs():
+    """One accessible room (B1/R101). Students 004, 006, 009 are flagged, so C2, C3, C4
+    and C5 each have a flagged student: at most 2 of them may share a session (D24)."""
+    inputs = build_inputs()
+    for student in inputs.students:
+        student.requires_accessible_ground_floor = student.roll_no in ("004", "006", "009")
+    return inputs
+
+
+def flagged_courses_per_session(inputs, plan):
+    flagged = {s.roll_no for s in inputs.students if s.requires_accessible_ground_floor}
+    sessions = {}
+    for entry in plan:
+        if flagged & set(inputs.attendance[entry.course_code]):
+            sessions.setdefault((entry.date, entry.start), []).append(entry.course_code)
+    return sessions
+
+
+@pytest.mark.parametrize("method", ["plain", "mrv_fc", "ga"])
+def test_d24_solvers_never_overload_accessible_rooms(method, settings):
+    from core.scheduler_ga import solve_ga
+    solver = {"plain": solve_plain, "mrv_fc": solve_mrv_fc, "ga": solve_ga}[method]
+    inputs = d24_inputs()
+    settings.dates = [D1, D2]
+    result = solver(inputs, settings, time_limit_seconds=10)
+    assert result.outcome == "verified"
+    for courses in flagged_courses_per_session(inputs, result.plan).values():
+        assert len(courses) <= 2 * 1
+    assert verify_timetable(to_raw_inputs(inputs, settings),
+                            timetable_to_dicts(result.plan)) == []

@@ -188,3 +188,33 @@ def test_every_error_has_all_keys_for_many_mistakes(tables, write_files):
     for error in errors:
         assert ERROR_KEYS <= set(error)
         assert error["message"] and error["fix"]
+
+
+# ---------------------------------------------------------------------------
+# Robustness (D20 and amendments)
+# ---------------------------------------------------------------------------
+
+def test_non_numeric_floors_in_buildings_gives_errors(tables, write_files):
+    table_set, attendance = tables
+    table_set["buildings"][1][0][2] = "two"
+    errors = assert_invalid(run(write_files, table_set, attendance), "buildings")
+    assert any("floors" in str(e["column"]) for e in errors)
+
+
+def test_duplicate_blocked_seat_is_an_error(tables, write_files):
+    table_set, attendance = tables
+    table_set["blocked"][1].append(list(table_set["blocked"][1][0]))
+    assert_invalid(run(write_files, table_set, attendance), "blocked")
+
+
+def test_row_with_more_fields_than_header_gives_errors_not_exception(tables, write_files):
+    table_set, attendance = tables
+    files = write_files(table_set, attendance)
+    with open(files["rooms"], "a", encoding="utf-8") as handle:
+        handle.write("B1,R301,0,3,3,extra,fields\n")
+    inputs_read, errors = validate_all(files)   # must not raise
+    # the file is either rejected with errors or the extra fields are reported; never silent
+    assert inputs_read is None
+    assert errors
+    for error in errors:
+        assert ERROR_KEYS <= set(error)
