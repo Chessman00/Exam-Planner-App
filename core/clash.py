@@ -42,6 +42,24 @@ def hhmm(value):
     return value.strftime("%H:%M")
 
 
+MINUTES_PER_DAY = 24 * 60
+
+
+def minutes_text(minutes):
+    """Minutes after midnight -> "HH:MM", or "HH:MM the next day" past midnight.
+
+    Used for computed end times of uploaded exams, which may run past midnight and so
+    cannot be turned into a datetime.time (T2 reports them instead of crashing).
+    """
+    days, rest = divmod(int(minutes), MINUTES_PER_DAY)
+    text = "%02d:%02d" % (rest // 60, rest % 60)
+    if days == 1:
+        return text + " the next day"
+    if days > 1:
+        return text + " (%d days later)" % days
+    return text
+
+
 def session_step(settings, inputs):
     """L + w: the minutes between two session starts (T2)."""
     return longest_duration(inputs.courses) + settings.wait_minutes
@@ -124,16 +142,21 @@ def t2_problems(timetable, settings, inputs, ctx):
             allowed = ", ".join(hhmm(s) for s in sorted(starts)) or "none"
             problems.append((code, "T2", "%s starts at %s, which is not a session start "
                              "(allowed: %s)." % (code, hhmm(entry.start), allowed)))
-        expected_end = exam_end(entry.start, ctx["duration"][code])
-        if entry.end != expected_end:
+        # Work in minutes after midnight, never through exam_end(): an uploaded exam
+        # at 23:00 with a 60-minute course would "end" at 24:00, which is not a valid
+        # clock time and would crash. Here it is simply reported as a T2 clash.
+        duration = int(ctx["duration"][code])
+        end_minutes = time_to_minutes(entry.start) + duration
+        if time_to_minutes(entry.end) != end_minutes:
             problems.append((code, "T2", "%s ends at %s but should end at %s (start + its "
-                             "own %d minutes)." % (code, hhmm(entry.end), hhmm(expected_end),
-                                                   ctx["duration"][code])))
-        end_minutes = time_to_minutes(entry.start) + ctx["duration"][code]
+                             "own %d minutes)." % (code, hhmm(entry.end),
+                                                   minutes_text(end_minutes), duration)))
         if (end_minutes > time_to_minutes(settings.day_end)
                 or entry.end > settings.day_end):
-            problems.append((code, "T2", "%s finishes after the daily end time %s."
-                             % (code, hhmm(settings.day_end))))
+            problems.append((code, "T2", "%s finishes after the daily end time %s%s."
+                             % (code, hhmm(settings.day_end),
+                                " (it would end after midnight)"
+                                if end_minutes >= MINUTES_PER_DAY else "")))
     return problems
 
 
@@ -310,6 +333,14 @@ def apply_choice(inputs, settings, timetable, skipped, course_code, choice):
         return new_timetable, new_skipped
 
     day, index = choice
+    # The choice comes from valid_slots_for, so it is a real session of the grid and
+    # start + duration always fits before the daily end time. Check anyway, so a bad
+    # index gives a clear message instead of an "hour must be in 0..23" error.
+    count = sessions_per_day(settings.day_start, settings.day_end,
+                             longest_duration(inputs.courses), settings.wait_minutes)
+    if not 0 <= index < count:
+        raise ValueError("Session %s does not exist; pick one of the listed valid slots."
+                         % (index + 1,))
     durations = {course.course_code: course.duration_minutes for course in inputs.courses}
     start = session_start(settings, inputs.courses, index)
     moved = TimetableEntry(
