@@ -111,7 +111,47 @@ assistance; **S7** all sessions in one run, nothing released unless every sessio
 
 ## Benchmark results
 
-(To be filled in by the lead.)
+Full run: `python experiments/benchmark.py` (sizes 50, 100, 250, 500 students; 5 seeds each;
+30 s limit per run), on a cloud CPU. Raw rows are in `experiments/results.csv`, plots in
+`experiments/plots/`. Success = a plan that passed the independent verifier. Means use verified runs.
+
+| Tool | Students | Method | Success | Mean time (s) | Exam days | Students with 2 exams on a day or adjacent days | Seat use |
+|---|---|---|---|---|---|---|---|
+| Scheduler | 50 | Plain | 100% | 0.00 | 3.0 | 50.0 | – |
+| Scheduler | 50 | MRV + FC | 100% | 0.25 | 3.0 | 50.0 | – |
+| Scheduler | 50 | GA | 100% | 1.07 | 3.0 | 50.0 | – |
+| Scheduler | 100 | Plain | 100% | 0.00 | 3.0 | 100.0 | – |
+| Scheduler | 100 | MRV + FC | 100% | 5.00 | 3.0 | 100.0 | – |
+| Scheduler | 100 | GA | 100% | 1.67 | 3.0 | 100.0 | – |
+| Scheduler | 250 | Plain | 100% | 0.00 | 4.0 | 242.6 | – |
+| Scheduler | 250 | MRV + FC | 100% | 5.01 | 4.0 | 241.6 | – |
+| Scheduler | 250 | GA | 100% | 5.15 | 4.0 | 219.8 | – |
+| Scheduler | 500 | Plain | 100% | 0.01 | 4.0 | 482.4 | – |
+| Scheduler | 500 | MRV + FC | 100% | 5.01 | 4.0 | 484.2 | – |
+| Scheduler | 500 | GA | 100% | 7.53 | 5.0 | 340.4 | – |
+| Seating | 50 | Plain | 100% | 0.00 | – | – | 0.433 |
+| Seating | 50 | MRV + FC | 100% | 0.00 | – | – | 0.416 |
+| Seating | 50 | GA | 100% | 0.01 | – | – | 0.438 |
+| Seating | 100 | Plain | 100% | 0.00 | – | – | 0.415 |
+| Seating | 100 | MRV + FC | 100% | 0.01 | – | – | 0.455 |
+| Seating | 100 | GA | 100% | 0.01 | – | – | 0.484 |
+| Seating | 250 | Plain | 100% | 0.01 | – | – | 0.410 |
+| Seating | 250 | MRV + FC | 100% | 0.04 | – | – | 0.455 |
+| Seating | 250 | GA | 100% | 0.04 | – | – | 0.467 |
+| Seating | 500 | Plain | 100% | 0.23 | – | – | 0.411 |
+| Seating | 500 | MRV + FC | 100% | 0.45 | – | – | 0.463 |
+| Seating | 500 | GA | 100% | 0.08 | – | – | 0.450 |
+
+How to read it:
+- MRV + FC takes about 5 s from 100 students up because of the patience rule (D16): it finds a
+  first timetable in milliseconds, then keeps trying to lower the T6 cost for 5 s.
+- The generated data packs each programme's exams into few days, so almost every student has
+  two exams on one day or on adjacent days. Only the GA, which trades one extra exam day
+  (alpha) for fewer such students (beta), lowers that count at 250 and 500 students.
+- Seat use is about 40-50% because the empty-row rule (S4) leaves every other row empty.
+- An earlier run found a real bug: a timetable could pass T5 but have more courses with
+  flagged students in one session than the accessible rooms can hold. Decision D24 fixed it,
+  and this table is from the run after the fix.
 
 ## How each algorithm works
 

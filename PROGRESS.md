@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **7 — Independent audit and fixes**
+Current phase: **All phases complete (0–7).**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -13,7 +13,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 | 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | done, 188 tests green |
 | 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | done, 223 tests green + browser check |
 | 6 | Benchmark + README | core-builder | done (full 50–500 run completed) |
-| 7 | Independent audit + fixes | verifier-auditor, owners | not started |
+| 7 | Independent audit + fixes | verifier-auditor, owners | done, 255 tests green |
 
 ## Decisions
 
@@ -189,3 +189,10 @@ None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole pr
 - Template download buttons sit above each upload form (download_button is not allowed inside st.form).
 - Lead browser check (headless Chrome via Playwright, 1280 px and 400 px): all four pages render without exceptions; step 4 CSV upload with a duplicate roll shows the INVALID_INPUT_MESSAGE + error table, valid files show "Looks good"; timetable GA run reaches step 7 verified with timetable.xlsx/run_report.txt/templates; seating MRV run reaches step 7 verified with seating.xlsx.
 - .streamlit/config.toml sets gatherUsageStats=false (no internet at run time).
+
+## Phase 7 notes (final)
+- Audit (verifier-auditor, mode 2) found: validation crash on non-numeric floors; uploaded end time silently rewritten (T7) and a crash past midnight; stale/wrong outcome text in "What happened"; no run_report for failed runs; core/ui_helpers.py breaking hard rule 2; thin tests; Deploy button visible. Full benchmark found the D24 bug.
+- Fixed by owners: solver-engineer (D24 in schedulers/clash/seating; T2 past-midnight guard), verifier-auditor (D24 in verify_timetable T5, flagged as a hard-rule-8 change), core-builder (validation, run report with Reason(s) and skipped exams, generator D24, requirements streamlit>=1.68, toolbarMode minimal), ui-builder (ui_helpers folded into theme.py, honest upload labelling, run_report on failed runs, verify_timetable on uploaded timetables in seating, U7/G8/U9), test-engineer (32 new tests).
+- "not_verified" exists only as a run-report/UI label for an uploaded timetable that still has clashes; solvers still return only the 4 outcomes.
+- Final: pytest -q -> 255 passed. Lead browser check (headless Chrome, 1280 and 400 px): no exceptions on any page, upload errors shown, both tools run end to end to verified downloads. Full benchmark after fixes: 100% success for every tool/size/method (table in README).
+- Remaining known limits: plain seating has no look-ahead and can be slow on tight campuses; MRV+FC scheduler always uses its 5 s patience window on larger data; G8 keeps a few short labels inline in pages.
