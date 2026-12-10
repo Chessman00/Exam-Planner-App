@@ -1,4 +1,4 @@
 building_id,room_id,floor,rows,columns
 B1,R001,0,6,7
-B2,R201,2,6,7
-B2,R101,1,7,10
+B1,R002,0,8,7
+B1,R003,0,8,9
