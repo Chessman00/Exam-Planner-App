@@ -1,6 +1,6 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **4 — Genetic algorithms**
+Current phase: **5 — Excel export and Streamlit UI**
 Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
 
 ## Phase plan
@@ -10,7 +10,7 @@ Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work run
 | 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | done, 78 tests green |
 | 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | done, 136 tests green |
 | 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | done, 166 tests green |
-| 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | not started |
+| 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | done, 188 tests green |
 | 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | not started |
 | 6 | Benchmark + README | core-builder | not started |
 | 7 | Independent audit + fixes | verifier-auditor, owners | not started |
@@ -173,3 +173,9 @@ None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole pr
 - Duplicate-effect plans for one room are merged (lowest start row kept). "Proven infeasible" is over the room-plan space with the greedy fill.
 - Scheduler MRV+FC now has PATIENCE_SECONDS = 5; stats["stopped_by"] in exhausted / patience / time_limit (plain: first_solution).
 - Timings: 500 students MRV+FC seating ≈0.5 s; plain seating 2.6–31 s (may hit 30 s benchmark limit — expected baseline weakness).
+
+## Phase 4 notes (handoff, solver-engineer)
+- core/scheduler_ga.py `solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback=None)`: gene = (date, session_index) per course (sorted course order). Fitness = (hard, T6 cost) lexicographic; hard = T4 per student-day (exams beyond 2 + pairs with index gap < 2) + T5 per slot (seats over, flagged over, courses > 2 x rooms). Tournament 3, uniform crossover 0.90, mutation 0.20 (one course to a random slot), 2 elites, repair = up to REPAIR_COURSES=3 broken courses moved to their least-violating slot (ties: lowest added T6 cost, then random). Early stop PATIENCE_GENERATIONS=30 once best has 0 hard and its cost stops improving. Reuses build_context/place/unplace/added_cost/build_entries/impossible_before_search from scheduler_backtracking. Pre-check failures -> search_limit (stopped_by "pre_check"). stats: generations, best_violations, best_cost, stopped_by in pre_check / time_limit / patience / max_generations.
+- core/seating_ga.py `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None)`: one GA per session, one shared deadline and one rng (S7). Gene per room = index into options [empty, (single course | pair) x best STARTS_PER_ROOM=2 start rows]. Decode = fixed room order + greedy fill with S6 reserve (fill_counts/available_in_room/apply_plan); materialise_session places students. Fitness = (unseated + flagged without accessible place, rooms used). Repair = up to REPAIR_ROOMS=3 unused rooms get a single-course option for the course with most waiting students (accessible room: most flagged waiting). A session stops at 0 hard (no soft goal in the spec). MAX_GENERATIONS applies per session; the callback's generation counts within the current session (0 = first population), so it never exceeds 500; stats["generations"] is the run total, stats["session_generations"] the per-session list. A failing session -> search_limit naming "YYYY-MM-DD HH:MM", nothing released. stats also has rooms_used, seats_used, seat_utilisation, sessions, best_violations, best_cost (rooms used of the last session searched), stopped_by in all_sessions_seated / pre_check / time_limit / max_generations.
+- Timings (generate_dataset(500, seed 42), 30 s limit): scheduler GA verified in ~7.6 s (34 generations, cost 505 vs MRV+FC 504); seating GA on the MRV+FC timetable verified in ~0.07 s (every session solved in its first population). With rooms removed until MRV+FC barely fits, the seating GA needs a few generations per session; with repair disabled it can fail, so the repair step matters on tight data.
+- After Phase 4: `pytest -q` -> 188 passed (test_ga.py 22 tests, ~16 s).
