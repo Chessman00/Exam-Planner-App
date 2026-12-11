@@ -456,11 +456,16 @@ def make_placeholder_entry(code, day, start, end):
 
 
 def read_timetable_csv(source, file_name):
-    """D7: read a CSV with columns date, start, end, course_code."""
+    """D7: read a CSV with columns date, start, end, course_code.
+
+    Returns (entries, rows, errors); rows[i] is the spreadsheet row of entries[i], so
+    later checks can name the row (G5).
+    """
     frame, errors = read_csv_as_text(source, file_name, TIMETABLE_COLUMNS)
     if frame is None:
-        return [], errors
+        return [], [], errors
     entries = []
+    rows = []
     for i, record in frame.iterrows():
         row = row_number(i)
         day = parse_date_text(record["date"])
@@ -481,11 +486,12 @@ def read_timetable_csv(source, file_name):
                                          "Make the end time later than the start time."))
             else:
                 entries.append(make_placeholder_entry(record["course_code"], day, times[0], times[1]))
+                rows.append(row)
     if frame.empty:
         # A header with no exams is not a timetable (same rule as the xlsx reader).
         errors.append(make_error(file_name, 2, "", "There are no exams in the file.",
                                  "Add one row per exam: " + ", ".join(TIMETABLE_COLUMNS) + "."))
-    return entries, errors
+    return entries, rows, errors
 
 
 def read_timetable_xlsx(source, file_name):
@@ -493,6 +499,7 @@ def read_timetable_xlsx(source, file_name):
 
     A data row is any row whose Course cell is non-empty and whose Start parses as HH:MM;
     the bold heading rows are skipped that way.
+    Returns (entries, rows, errors); rows[i] is "<sheet>, row <n>" for entries[i] (G5).
     """
     from openpyxl import load_workbook
     try:
@@ -500,14 +507,15 @@ def read_timetable_xlsx(source, file_name):
             source.seek(0)
         workbook = load_workbook(source, data_only=True)
     except Exception as problem:
-        return [], [make_error(file_name, "", "", "The Excel file could not be opened (" +
+        return [], [], [make_error(file_name, "", "", "The Excel file could not be opened (" +
                                str(problem)[:80] + ").", "Upload the timetable.xlsx made by this app.")]
     entries = []
+    rows = []
     for sheet in workbook.worksheets:
         day = parse_date_text(sheet.title)
         if day is None:
             continue
-        for cells in sheet.iter_rows(values_only=True):
+        for row_index, cells in enumerate(sheet.iter_rows(values_only=True), start=1):
             if len(cells) < 4 or not cells[3]:
                 continue
             try:
@@ -515,11 +523,12 @@ def read_timetable_xlsx(source, file_name):
             except ValueError:
                 continue
             entries.append(make_placeholder_entry(str(cells[3]).strip(), day, start, end))
+            rows.append("%s, row %d" % (sheet.title, row_index))
     if not entries:
-        return [], [make_error(file_name, "", "", "No exams were found in the Excel file.",
+        return [], [], [make_error(file_name, "", "", "No exams were found in the Excel file.",
                                "Upload the timetable.xlsx made by this app, or a CSV with columns " +
                                ", ".join(TIMETABLE_COLUMNS) + ".")]
-    return entries, []
+    return entries, rows, []
 
 
 def validate_timetable_upload(source, file_name, course_codes=None):
@@ -529,13 +538,15 @@ def validate_timetable_upload(source, file_name, course_codes=None):
     student_count=0 until the clash module fills them in.
     """
     if str(file_name).lower().endswith(".xlsx"):
-        entries, errors = read_timetable_xlsx(source, file_name)
+        entries, rows, errors = read_timetable_xlsx(source, file_name)
+        course_column = "Course"
     else:
-        entries, errors = read_timetable_csv(source, file_name)
+        entries, rows, errors = read_timetable_csv(source, file_name)
+        course_column = "course_code"
     if course_codes is not None:
-        for entry in entries:
+        for entry, row in zip(entries, rows):
             if entry.course_code not in course_codes:
-                errors.append(make_error(file_name, "", "course_code",
+                errors.append(make_error(file_name, row, course_column,
                                          "Course '" + entry.course_code + "' is not in your courses.",
                                          "Use a course code from your course list."))
     if errors:

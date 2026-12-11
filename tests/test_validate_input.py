@@ -230,3 +230,33 @@ def test_header_only_timetable_csv_is_an_error():
     assert len(errors) == 1
     assert ERROR_KEYS <= set(errors[0])
     assert errors[0]["file"] == "timetable.csv"
+
+
+def test_unknown_course_in_timetable_csv_names_its_row():
+    """F6 (G5): the unknown-course error gives the spreadsheet row of that exam."""
+    import io
+    from core.validate_input import validate_timetable_upload
+    source = io.BytesIO(b"date,start,end,course_code\n"
+                        b"2027-01-11,09:00,10:00,C001\n"
+                        b"2027-01-11,09:00,10:00,XX9\n")
+    entries, errors = validate_timetable_upload(source, "t.csv", ["C001"])
+    assert entries is None
+    assert len(errors) == 1
+    assert errors[0]["row"] == 3
+    assert errors[0]["column"] == "course_code"
+
+
+def test_unknown_course_in_timetable_xlsx_names_sheet_and_row():
+    """F6 (G5): for this app's timetable.xlsx the error names the day sheet and row."""
+    import io
+    from datetime import date, time
+    from core.excel_export import timetable_xlsx
+    from core.models import TimetableEntry
+    from core.validate_input import validate_timetable_upload
+    timetable = [TimetableEntry("XX9", date(2027, 1, 11), 0, time(9, 0), time(10, 0), 5)]
+    source = io.BytesIO(timetable_xlsx(timetable, []))
+    entries, errors = validate_timetable_upload(source, "timetable.xlsx", ["C001"])
+    assert entries is None
+    assert len(errors) == 1
+    assert errors[0]["row"].startswith("2027-01-11, row ")
+    assert errors[0]["column"] == "Course"
