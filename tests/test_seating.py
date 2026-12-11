@@ -237,3 +237,46 @@ def test_solver_signature_has_no_timing_inputs(method, solver):
 def test_module_exposes_both_solvers():
     assert callable(seating_backtracking.solve_plain)
     assert callable(seating_backtracking.solve_mrv_fc)
+
+
+# ---------------------------------------------------------------------------
+# Regression (F1): either course of a pair may take the first occupied row
+# ---------------------------------------------------------------------------
+
+def pair_lead_case():
+    """One 3 x 10 room whose row 3 has only column 1 usable; course A has 1 student and
+    course B has 10. The only seating is B in row 1 and A in row 3 (S3/S4), so the
+    small course must be allowed to FOLLOW even though it is first in code order."""
+    from datetime import date, time
+    from core.models import Course, TimetableEntry
+    buildings = [Building("B1", "Main", 1, False, False)]
+    rooms = [Room("B1", "R1", 0, 3, 10)]
+    blocked = [BlockedSeat("B1", "R1", 3, column) for column in range(2, 11)]
+    students = [Student("a1", "Aaron", False)]
+    students += [Student("b%02d" % i, "Bname%02d" % i, False) for i in range(10)]
+    attendance = {"A": ["a1"], "B": ["b%02d" % i for i in range(10)]}
+    inputs = ExamInputs(buildings, rooms, blocked, [Course("A", 60), Course("B", 60)],
+                        students, attendance)
+    day, start, end = date(2027, 1, 11), time(9, 0), time(10, 0)
+    timetable = [TimetableEntry("A", day, 0, start, end, 1),
+                 TimetableEntry("B", day, 0, start, end, 10)]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_pair_lead_order_is_part_of_the_search(method, solver):
+    """F1: a valid plan exists, so the outcome must be verified, never proven_infeasible."""
+    inputs, timetable = pair_lead_case()
+    plan = run(solver, inputs, timetable)
+    assert violations_of(inputs, timetable, plan) == []
+    rows_of = {item.course_code: item.row for item in plan}
+    assert rows_of == {"A": 3, "B": 1}
+
+
+def test_pair_lead_order_ga():
+    """F1: the seating GA can also let the second course of a pair lead."""
+    from core import seating_ga
+    inputs, timetable = pair_lead_case()
+    result = seating_ga.solve_ga(inputs, timetable, gap=1, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    assert violations_of(inputs, timetable, result.plan) == []

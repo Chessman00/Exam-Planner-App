@@ -76,7 +76,9 @@ def room_options(room_info, codes):
     """All gene values of one room for one session (D4).
 
     Option 0 is None (the room stays empty). Then, for each of the best start rows,
-    every single course and every pair of courses (S3: at most two per room).
+    every single course and every pair of courses (S3: at most two per room). A pair
+    is listed in both lead orders, because either course may take the first occupied
+    row (the first code of an option leads, see fill_counts).
     Output: (options, single) where options is the list and single[code] is the index
     of the "this course alone, from the best start row" option (used by repair).
     """
@@ -92,6 +94,7 @@ def room_options(room_info, codes):
         for i in range(len(codes)):
             for j in range(i + 1, len(codes)):
                 options.append((start_row, positions, (codes[i], codes[j])))
+                options.append((start_row, positions, (codes[j], codes[i])))
     return options, single
 
 

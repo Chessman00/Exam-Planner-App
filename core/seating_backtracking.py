@@ -207,9 +207,10 @@ def fill_counts(room_info, positions, codes, available):
     is not worth trying (it seats nobody, or a pair that cannot alternate).
 
     One course takes the rows it needs, front to back.
-    Two courses alternate A-B-A-B (S3). The course needing more rows leads (it gets
-    positions 1, 3, 5, ...). The leader may have at most one row more than the other
-    course and never fewer (D11), so the bigger one is trimmed to fit that rule.
+    Two courses alternate A-B-A-B (S3). The FIRST code leads (it gets positions
+    1, 3, 5, ...); callers offer both orders (see pair_orders). The leader may have at
+    most one row more than the other course and never fewer (D11), so the bigger one
+    is trimmed to fit that rule.
     Every row handed out holds at least one student, so the occupied rows really are
     exactly gap+1 apart (S4).
     """
@@ -227,9 +228,6 @@ def fill_counts(room_info, positions, codes, available):
     follow_slots = positions[1::2]
     if not follow_slots:
         return None
-    if rows_needed(lead_slots, room_info, available[second]) > \
-            rows_needed(lead_slots, room_info, available[first]):
-        first, second = second, first          # the course needing more rows leads
     lead_rows = rows_needed(lead_slots, room_info, available[first])
     follow_rows = rows_needed(follow_slots, room_info, available[second])
     lead_rows = min(lead_rows, follow_rows + 1)      # D11: at most one row more
@@ -242,6 +240,23 @@ def fill_counts(room_info, positions, codes, available):
     return parts
 
 
+def pair_orders(room_info, positions, pair, available):
+    """Both lead orders of a pair of courses, the more promising one first (S3).
+
+    Either course may take the first occupied row, so both orders are real values of
+    the room variable; leaving one out would make "proven infeasible" untrue (F1).
+    The course needing more rows is tried as leader first, because it usually seats
+    more students.
+    Output: [(leader, follower), (follower, leader)].
+    """
+    first, second = pair
+    lead_slots = positions[0::2]
+    if rows_needed(lead_slots, room_info, available[second]) > \
+            rows_needed(lead_slots, room_info, available[first]):
+        first, second = second, first
+    return [[first, second], [second, first]]
+
+
 def plan_effect(parts):
     """What a plan changes in the search: (course, students seated) pairs. Two plans with
     the same effect lead to exactly the same remaining problem."""
@@ -252,7 +267,7 @@ def room_plans_for_session(room_info, state):
     """All useful non-empty plans for one room, in the fixed value order.
 
     Order: start row ascending; for each start row first the single courses in code
-    order, then the pairs. Only courses that still have students this room may take
+    order, then the pairs (both lead orders, see pair_orders). Only courses that still have students this room may take
     are offered, plans that seat nobody are skipped, and a plan with the same effect as
     an earlier one is skipped. The empty plan is not listed (callers add it last).
     Output: list of dicts {"room": index, "start": start_row, "parts": [...]}.
@@ -263,14 +278,17 @@ def room_plans_for_session(room_info, state):
         available[code] = available_in_room(state, code, room_info)
         if available[code] > 0:
             codes.append(code)
-    choices = [[code] for code in codes]
+    pairs = []
     for i in range(len(codes)):
         for j in range(i + 1, len(codes)):
-            choices.append([codes[i], codes[j]])
+            pairs.append((codes[i], codes[j]))
 
     plans = []
     seen = set()
     for start_row, positions in room_info["starts"]:
+        choices = [[code] for code in codes]
+        for pair in pairs:
+            choices += pair_orders(room_info, positions, pair, available)
         for choice in choices:
             parts = fill_counts(room_info, positions, choice, available)
             if parts is None:
