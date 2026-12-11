@@ -472,3 +472,28 @@ def test_seating_step5_with_empty_timetable_does_not_crash():
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert not at.session_state["se_valid"][5]
+
+
+def test_changed_alpha_beta_reset_the_generated_timetable():
+    """F5 (T6, D17, U9): a timetable optimised for old weights is not kept."""
+    at = sample_timetable_page()
+    at.session_state["tt_step"] = 2
+    at.run()
+    alpha = [w for w in at.number_input if w.label.startswith("alpha")][0]
+    alpha.set_value(float(at.session_state["tt_alpha"]) + 2.0)
+    form_submit(at, "Save times").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["tt_result"] is None
+    assert not at.session_state["tt_valid"][6]
+    assert at.session_state["handoff_timetable"] is None
+
+
+def test_saving_unchanged_times_keeps_the_generated_timetable():
+    """F5: pressing Save times without changing anything keeps the result."""
+    at = sample_timetable_page()
+    result = at.session_state["tt_result"]
+    at.session_state["tt_step"] = 2
+    at.run()
+    form_submit(at, "Save times").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["tt_result"] is result

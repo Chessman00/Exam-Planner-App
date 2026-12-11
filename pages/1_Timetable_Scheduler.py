@@ -194,10 +194,14 @@ def step_times():
             st.error(MSG["tt_day_before_start"])
         else:
             changed = (day_start, day_end, wait) != (state["tt_day_start"], state["tt_day_end"], state["tt_wait"])
+            # T6: a timetable optimised for other weights is stale too (the readiness
+            # check does not use alpha/beta, so it stays valid).
+            weights_changed = (float(alpha), float(beta)) != (float(state["tt_alpha"]), float(state["tt_beta"]))
             state["tt_day_start"], state["tt_day_end"] = day_start, day_end
             state["tt_wait"], state["tt_alpha"], state["tt_beta"] = int(wait), float(alpha), float(beta)
-            if changed:
+            if changed or weights_changed:
                 reset_timetable_results()
+            if changed:
                 valid[5] = False
             valid[2] = True
     if valid[2]:
