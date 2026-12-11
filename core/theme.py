@@ -231,7 +231,13 @@ def fresh_valid():
 
 
 def reset_timetable_results():
-    """Forget any generated timetable (used when an earlier input changes)."""
+    """Forget any generated timetable (used when an earlier input changes).
+
+    The hand-off to Seating is forgotten too (D7): Seating may only use the timetable
+    the scheduler currently shows as verified, never one made from older inputs.
+    """
+    st.session_state["handoff_timetable"] = None
+    st.session_state["handoff_inputs"] = None
     st.session_state["tt_result"] = None
     st.session_state["tt_timetable"] = None
     st.session_state["tt_clashes"] = []

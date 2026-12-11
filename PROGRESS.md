@@ -131,6 +131,7 @@ D8 day sheets named YYYY-MM-DD.
 
 ## st.session_state keys
 Shared (app.py): `sample_loaded: bool`, `handoff_timetable: list[TimetableEntry] | None` (scheduler → seating), `handoff_inputs: ExamInputs | None`.
+Amendment (F2 fix): `reset_timetable_results()` also clears `handoff_timetable`/`handoff_inputs`, and scheduler step 7 clears them while the timetable has clashes. A seating run that had adopted the hand-off drops it (back to step 1) when the hand-off disappears.
 
 Timetable page (prefix `tt_`): `tt_step` (1–7), `tt_valid` (dict step → bool), `tt_dates`, `tt_day_start`, `tt_day_end`, `tt_wait`, `tt_alpha`, `tt_beta`, `tt_courses` (DataFrame), `tt_inputs` (ExamInputs), `tt_errors` (list[dict]), `tt_readiness` (dict), `tt_mode` ("generate" / "upload"), `tt_method`, `tt_time_limit`, `tt_result` (SolverResult), `tt_timetable` (current list[TimetableEntry]), `tt_clashes`, `tt_skipped`, `tt_fixed_count`.
 

@@ -412,3 +412,49 @@ def test_failed_run_offers_report_and_no_timetable_xlsx():
     labels = " ".join(download_labels(at)).lower()
     assert "run_report.txt" in labels
     assert "timetable.xlsx" not in labels
+
+
+# ---------------------------------------------------------------------------
+# Regression (F2): no stale scheduler hand-off after the scheduler's inputs change
+# ---------------------------------------------------------------------------
+
+def test_changed_scheduler_inputs_clear_the_handoff():
+    """F2 (D7, U9): seating offers only the scheduler's CURRENT verified timetable."""
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+    assert at.session_state["handoff_timetable"]
+    at.switch_page(TT_PAGE)
+    at.run()
+    at.session_state["tt_step"] = 2
+    at.run()
+    wait = [w for w in at.number_input if w.value == at.session_state["tt_wait"]][0]
+    wait.set_value(at.session_state["tt_wait"] + 90)
+    form_submit(at, "Save times").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["handoff_timetable"] is None
+    assert at.session_state["handoff_inputs"] is None
+
+    at.switch_page(SE_PAGE)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["se_timetable"] is None
+    assert not at.session_state["se_valid"][1]
+    for radio in at.radio:
+        assert not any("scheduler" in str(option).lower() for option in radio.options)
+
+
+def test_unverified_step7_clears_the_handoff():
+    """F2: a timetable with clashes in step 7 is not handed to seating."""
+    import dataclasses
+    at = sample_timetable_page()
+    assert at.session_state["handoff_timetable"] is at.session_state["tt_timetable"]
+    timetable = [dataclasses.replace(e) for e in at.session_state["tt_timetable"]]
+    first = timetable[0]
+    for other in timetable[1:]:
+        other.date, other.start, other.end = first.date, first.start, first.end
+        other.session_index = first.session_index
+    at.session_state["tt_timetable"] = timetable
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["tt_clashes"]
+    assert at.session_state["handoff_timetable"] is None

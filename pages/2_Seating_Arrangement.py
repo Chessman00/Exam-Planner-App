@@ -101,11 +101,24 @@ def adopt_handoff():
     reset_seating_results()
 
 
+def drop_handoff():
+    """D7: the scheduler withdrew its timetable (its inputs changed), so forget it here too."""
+    state["se_timetable"] = None
+    state["se_source"] = "upload"
+    state["se_inputs"] = None
+    valid[1] = False
+    valid[5] = False
+    reset_seating_results()
+    state["se_step"] = 1
+
+
 # A new or changed hand-off replaces an earlier hand-off timetable (never an uploaded one).
 handoff = state["handoff_timetable"]
 if handoff and (state["se_timetable"] is None or
                 (state["se_source"] == "handoff" and state["se_timetable"] is not handoff)):
     adopt_handoff()
+elif not handoff and state["se_source"] == "handoff" and state["se_timetable"] is not None:
+    drop_handoff()
 
 
 def sync_inputs():

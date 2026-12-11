@@ -37,7 +37,8 @@ tt_apply_<n>_<course>_<rule>    "Apply" button of clash n (step 7).
 dl_<file name>  download buttons of the downloads card (step 7, and the run report of a failed run).
 tt_step_back, tt_step_next   Back / Next buttons made by nav_buttons.
 Shared:
-sample_loaded, handoff_timetable (set here when the timetable is clash-free and verified),
+sample_loaded, handoff_timetable (set here when the timetable is clash-free and verified,
+cleared when an earlier input changes or step 7 shows clashes),
 handoff_inputs (the ExamInputs behind it).
 """
 
@@ -571,6 +572,10 @@ def step_review():
         files.append(("CSV template", name.replace("<course_code>", "C001"), data, "text/csv"))
     downloads_card(files)
 
+    if not clean:
+        # D7: a timetable with clashes is never handed to Seating.
+        state["handoff_timetable"] = None
+        state["handoff_inputs"] = None
     if clean:
         state["handoff_timetable"] = timetable
         state["handoff_inputs"] = inputs
