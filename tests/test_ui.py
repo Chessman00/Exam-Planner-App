@@ -458,3 +458,17 @@ def test_unverified_step7_clears_the_handoff():
     assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["tt_clashes"]
     assert at.session_state["handoff_timetable"] is None
+
+
+def test_seating_step5_with_empty_timetable_does_not_crash():
+    """F4 (U8): with no exams to seat, step 5 shows a hint instead of raising."""
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+    at.switch_page(SE_PAGE)
+    at.run()
+    at.session_state["se_timetable"] = []
+    at.session_state["se_source"] = "upload"
+    at.session_state["se_step"] = 5
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert not at.session_state["se_valid"][5]

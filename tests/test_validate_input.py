@@ -218,3 +218,15 @@ def test_row_with_more_fields_than_header_gives_errors_not_exception(tables, wri
     assert errors
     for error in errors:
         assert ERROR_KEYS <= set(error)
+
+
+def test_header_only_timetable_csv_is_an_error():
+    """F4: a timetable CSV with a header but no exams is invalid input, not an empty plan."""
+    import io
+    from core.validate_input import validate_timetable_upload
+    source = io.BytesIO(b"date,start,end,course_code\n")
+    entries, errors = validate_timetable_upload(source, "timetable.csv", None)
+    assert entries is None
+    assert len(errors) == 1
+    assert ERROR_KEYS <= set(errors[0])
+    assert errors[0]["file"] == "timetable.csv"

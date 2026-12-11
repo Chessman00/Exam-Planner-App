@@ -309,6 +309,11 @@ def step_settings():
 def step_readiness():
     """Step 5 (D19): readiness lines from core.clash with severity badges."""
     sync_inputs()
+    if state["se_inputs"] is None:
+        # U8: timetable, campus or students missing; show the empty-state hint, not an error.
+        valid[5] = False
+        sample_shortcut("se_sample_5")
+        return
     items = clash.seating_readiness(state["se_inputs"], state["se_run_timetable"], state["se_gap"])
     state["se_readiness"] = {"items": items}
     show_readiness(items)

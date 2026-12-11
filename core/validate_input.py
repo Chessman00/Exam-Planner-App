@@ -481,6 +481,10 @@ def read_timetable_csv(source, file_name):
                                          "Make the end time later than the start time."))
             else:
                 entries.append(make_placeholder_entry(record["course_code"], day, times[0], times[1]))
+    if frame.empty:
+        # A header with no exams is not a timetable (same rule as the xlsx reader).
+        errors.append(make_error(file_name, 2, "", "There are no exams in the file.",
+                                 "Add one row per exam: " + ", ".join(TIMETABLE_COLUMNS) + "."))
     return entries, errors
 
 
