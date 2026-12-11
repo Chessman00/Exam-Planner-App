@@ -115,7 +115,7 @@ Full run: `python experiments/benchmark.py` (sizes 50, 100, 250, 500 students; 5
 30 s limit per run), on a cloud CPU. Raw rows are in `experiments/results.csv`, plots in
 `experiments/plots/`. Success = a plan that passed the independent verifier. Means use verified runs.
 
-| Tool | Students | Method | Success | Mean time (s) | Exam days | Students with 2 exams on a day or adjacent days | Seat use |
+| Tool | Students | Method | Success | Mean time (s) | Exam days | Students with 2 exams on one day | Seat use |
 |---|---|---|---|---|---|---|---|
 | Scheduler | 50 | Plain | 100% | 0.00 | 3.0 | 50.0 | – |
 | Scheduler | 50 | MRV + FC | 100% | 0.25 | 3.0 | 50.0 | – |
@@ -145,9 +145,12 @@ Full run: `python experiments/benchmark.py` (sizes 50, 100, 250, 500 students; 5
 How to read it:
 - MRV + FC takes about 5 s from 100 students up because of the patience rule (D16): it finds a
   first timetable in milliseconds, then keeps trying to lower the T6 cost for 5 s.
+- The "2 exams on one day" column counts students with two exams on the SAME date (the
+  spec's benchmark metric). T6's beta part also counts adjacent days, which this column
+  does not show.
 - The generated data packs each programme's exams into few days, so almost every student has
-  two exams on one day or on adjacent days. Only the GA, which trades one extra exam day
-  (alpha) for fewer such students (beta), lowers that count at 250 and 500 students.
+  two exams on one day. Only the GA, which trades one extra exam day (alpha) for fewer
+  students with close exams (beta), lowers that count at 250 and 500 students.
 - Seat use is about 40-50% because the empty-row rule (S4) leaves every other row empty.
 - An earlier run found a real bug: a timetable could pass T5 but have more courses with
   flagged students in one session than the accessible rooms can hold. Decision D24 fixed it,
