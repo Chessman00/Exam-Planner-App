@@ -181,10 +181,10 @@ def step_times():
                                value=int(state["tt_wait"]), step=5, help=HELP["wait"][0])
         show_help_example("wait")
         alpha_col, beta_col = st.columns(2)
-        alpha = alpha_col.number_input("alpha: cost per exam day", min_value=0.0, value=float(state["tt_alpha"]),
+        alpha = alpha_col.number_input("Penalty per exam day", min_value=0.0, value=float(state["tt_alpha"]),
                                        step=0.5, help=HELP["alpha"][0])
         alpha_col.caption(HELP["alpha"][1])
-        beta = beta_col.number_input("beta: cost per student with close exams", min_value=0.0,
+        beta = beta_col.number_input("Penalty per student with close exams", min_value=0.0,
                                      value=float(state["tt_beta"]), step=0.5, help=HELP["beta"][0])
         beta_col.caption(HELP["beta"][1])
         submitted = st.form_submit_button("Save times", type="primary")
@@ -572,8 +572,6 @@ def step_review():
     else:
         st.info(MSG["tt_xlsx_later"])
     files.append(("Run report", "run_report.txt", report, "text/plain"))
-    for name, data in csv_templates().items():
-        files.append(("CSV template", name.replace("<course_code>", "C001"), data, "text/csv"))
     downloads_card(files)
 
     if not clean:

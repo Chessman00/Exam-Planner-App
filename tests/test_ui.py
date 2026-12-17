@@ -479,7 +479,7 @@ def test_changed_alpha_beta_reset_the_generated_timetable():
     at = sample_timetable_page()
     at.session_state["tt_step"] = 2
     at.run()
-    alpha = [w for w in at.number_input if w.label.startswith("alpha")][0]
+    alpha = [w for w in at.number_input if w.label == "Penalty per exam day"][0]
     alpha.set_value(float(at.session_state["tt_alpha"]) + 2.0)
     form_submit(at, "Save times").click().run()
     assert not at.exception, [e.value for e in at.exception]

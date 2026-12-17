@@ -80,8 +80,8 @@ TIMETABLE_STEPS = [
     {"title": "Set the daily start and end time and the waiting period", "short": "Times",
      "explain": "Say when each exam day starts and ends and how long the break between sessions is.",
      "meaning": "The day is cut into sessions. The longest exam sets the session length; the waiting "
-                "period is added between sessions. alpha and beta set how much you dislike extra exam "
-                "days (alpha) and students with exams on the same or consecutive days (beta)."},
+                "period is added between sessions. The two penalty settings let you balance fewer "
+                "exam days against giving students more rest between exams."},
     {"title": "Add courses and their durations", "short": "Courses",
      "explain": "List every course code with the length of its exam in minutes.",
      "meaning": "Each course gets exactly one exam. The longest duration decides how long a session is. "
@@ -151,8 +151,9 @@ HELP = {
     "day_start": ("Time the first session of every day starts.", "Example: 09:00"),
     "day_end": ("Time by which the last exam of the day must end.", "Example: 18:00"),
     "wait": ("Minutes between two sessions for invigilators and room changes.", "Example: 30"),
-    "alpha": ("Cost of each exam day used. Higher means a shorter exam period.", "Example: 1.0"),
-    "beta": ("Cost of each student with exams on the same or consecutive days.", "Example: 1.0"),
+    "alpha": ("Penalty for each exam day used. Higher values pack exams into fewer days.", "Example: 1.0"),
+    "beta": ("Penalty for each student with two exams on the same day or consecutive days. "
+             "Higher values spread exams out.", "Example: 1.0"),
     "courses_table": ("One row per course: its code and the exam length in minutes.", "Example: C001 and 120"),
     "courses_file": ("Optional. A courses.csv replaces the table above.", "Example: courses.csv"),
     "students_file": ("students.csv with roll_no, name and requires_accessible_ground_floor.", "Example: R0001, Asha Rao, false"),

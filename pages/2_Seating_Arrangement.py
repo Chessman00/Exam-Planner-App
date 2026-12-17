@@ -438,8 +438,6 @@ def step_review():
     files = [("Seating (Excel)", "seating.xlsx", seating_xlsx(timetable, result.plan),
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
              ("Run report", "run_report.txt", report, "text/plain")]
-    for name, data in csv_templates().items():
-        files.append(("CSV template", name.replace("<course_code>", "C001"), data, "text/csv"))
     downloads_card(files)
 
 
