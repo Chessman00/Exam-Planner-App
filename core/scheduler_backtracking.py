@@ -90,9 +90,11 @@ def build_context(inputs, settings):
             slots.append(slot)
     slot_order = {slot: position for position, slot in enumerate(slots)}
 
-    # D3/D18: per-session limits with the default empty-row gap of 1. Passing these is a
-    # NECESSARY condition only; the seating verifier is the final judge of a session.
-    capacity = campus_capacity(inputs, gap=1)
+    # D3/D18: per-session limits under the configured gap & max_courses_per_room.
+    # Passing these is a NECESSARY condition; MRV seating verifies feasibility before release (T4).
+    gap = int(getattr(settings, "gap", 1))
+    max_c = int(getattr(settings, "max_courses_per_room", 2))
+    capacity = campus_capacity(inputs, gap=gap)
     return {
         "courses": courses,
         "duration": duration,
@@ -102,10 +104,12 @@ def build_context(inputs, settings):
         "neighbours": neighbours,
         "slots": slots,
         "slot_order": slot_order,
+        "gap": gap,
+        "max_courses_per_room": max_c,
         "total_seats": capacity["total_seats"],
         "accessible_seats": capacity["accessible_seats"],
-        "max_courses": 2 * capacity["room_count"],
-        "max_flagged_courses": 2 * count_accessible_rooms(inputs),
+        "max_courses": max_c * capacity["room_count"],
+        "max_flagged_courses": max_c * count_accessible_rooms(inputs),
         "alpha": settings.alpha,
         "beta": settings.beta,
     }
@@ -352,35 +356,125 @@ def build_entries(slot_of, inputs, settings):
     return entries
 
 
-def reason(rule, detail):
+def reason(rule, detail, check_id=None, session="", location=None):
     """A violation-style dict explaining why no plan was returned."""
-    return {"rule": rule, "session": "", "room": "", "detail": detail}
+    return {
+        "check_id": check_id or rule,
+        "rule": rule,
+        "location": location if location is not None else session,
+        "message": detail,
+        "session": session,
+        "room": "",
+        "detail": detail,
+    }
+
+
+def check_sessions_seatable(plan, inputs, settings, deadline=None, per_session_limit=1.0, cache=None):
+    """T4: run the MRV seating solver on each session before releasing a timetable."""
+    from core.seating_backtracking import solve_mrv_fc as solve_session_seating
+
+    gap = int(getattr(settings, "gap", 1))
+    max_c = int(getattr(settings, "max_courses_per_room", 2))
+    by_session = {}
+    for entry in plan:
+        by_session.setdefault((entry.date, entry.start), []).append(entry)
+
+    for (day, start) in sorted(by_session):
+        session_entries = by_session[(day, start)]
+        active_key = tuple(sorted(
+            e.course_code for e in session_entries if inputs.attendance.get(e.course_code)
+        ))
+        if not active_key:
+            continue
+        session_str = f"{day.isoformat()} {start.strftime('%H:%M')}"
+        if cache is not None and active_key in cache:
+            ok, outcome, msg = cache[active_key]
+            if not ok:
+                return False, outcome, reason("T4", f"Session {session_str}: {msg}",
+                                              check_id="VT4", session=session_str)
+            continue
+
+        if deadline is not None:
+            remaining = deadline - clock.perf_counter()
+            if remaining <= 0:
+                return False, OUTCOME_SEARCH_LIMIT, reason(
+                    "time limit",
+                    f"Time limit reached while verifying seating for session {session_str}.",
+                    session=session_str,
+                )
+            limit = min(per_session_limit, remaining)
+        else:
+            limit = per_session_limit
+
+        res = solve_session_seating(
+            inputs, session_entries, gap=gap, max_courses_per_room=max_c,
+            time_limit_seconds=limit,
+        )
+        if res.outcome == OUTCOME_VERIFIED:
+            if cache is not None:
+                cache[active_key] = (True, OUTCOME_VERIFIED, "")
+        elif res.outcome == OUTCOME_PROVEN_INFEASIBLE:
+            msg = (res.violations[0].get("detail") or res.violations[0].get("message")
+                   or "Session cannot be seated.") if res.violations else "Session cannot be seated."
+            if cache is not None:
+                cache[active_key] = (False, OUTCOME_PROVEN_INFEASIBLE, msg)
+            return False, OUTCOME_PROVEN_INFEASIBLE, reason(
+                "T4", f"Session {session_str}: {msg}", check_id="VT4", session=session_str
+            )
+        else:
+            return False, OUTCOME_SEARCH_LIMIT, reason(
+                "T4", f"Session {session_str}: seating verification reached time limit.",
+                check_id="VT4", session=session_str,
+            )
+    return True, OUTCOME_VERIFIED, None
+
+
+def assignment_sessions_seatable(assignment, inputs, settings, run):
+    """Check T4 MRV seating feasibility at a complete search leaf using cached session checks."""
+    plan = build_entries(assignment["slot_of"], inputs, settings)
+    ok, outcome, err = check_sessions_seatable(
+        plan, inputs, settings, deadline=run["deadline"],
+        per_session_limit=1.0, cache=run["seating_cache"],
+    )
+    if ok:
+        return True
+    if outcome == OUTCOME_SEARCH_LIMIT and clock.perf_counter() >= run["deadline"]:
+        run["stopped"] = True
+    elif outcome == OUTCOME_PROVEN_INFEASIBLE:
+        run["seating_why"] = err
+    return False
 
 
 def make_result(method, best, inputs, settings, run, started):
-    """Decide the outcome (OUTCOMES section) and build the SolverResult.
-
-    - a solution was found      -> run the verifier; zero violations -> "verified".
-                                   If the verifier disagrees we trust it and return
-                                   no plan ("search_limit", with its violations).
-    - no solution, full search  -> "proven_infeasible" (the space was exhausted)
-    - no solution, time ran out -> "search_limit"
-    """
+    """Decide the outcome (OUTCOMES section) and build the SolverResult."""
     stats = {"nodes": run["nodes"], "best_cost": run["best_cost"],
+             "soft_cost": run["best_cost"],
              "exhausted": run["exhausted"], "solutions_found": run["solutions"],
              "first_solution_seconds": run["first_solution_seconds"],
              "stopped_by": stopped_by(run)}
     if best is not None:
         plan = build_entries(best, inputs, settings)
-        violations = verify_timetable(to_raw_inputs(inputs, settings), timetable_to_dicts(plan))
+        cost = timetable_cost(plan, inputs, settings)
+        stats["best_cost"] = cost
+        stats["soft_cost"] = cost
+        violations = verify_timetable(
+            to_raw_inputs(inputs, settings), timetable_to_dicts(plan), reported_cost=cost
+        )
+        if not violations:
+            ok, outcome, err = check_sessions_seatable(
+                plan, inputs, settings, deadline=run["deadline"],
+                per_session_limit=1.0, cache=run["seating_cache"],
+            )
+            if not ok:
+                violations = [err]
         duration = clock.perf_counter() - started
         if not violations:
             return SolverResult(OUTCOME_VERIFIED, method, plan, [], duration, stats)
         return SolverResult(OUTCOME_SEARCH_LIMIT, method, None, violations, duration, stats)
     duration = clock.perf_counter() - started
     if run["exhausted"]:
-        why = run.get("why") or reason("T4/T5", (
-            "Every possible timetable was tried; none satisfies T2-T5 with these dates, "
+        why = run.get("why") or run.get("seating_why") or reason("T4/T5", (
+            "Every possible timetable was tried; none satisfies T1-T4 with these dates, "
             "times and rooms."))
         return SolverResult(OUTCOME_PROVEN_INFEASIBLE, method, None, [why], duration, stats)
     why = reason("time limit", (
@@ -390,14 +484,11 @@ def make_result(method, best, inputs, settings, run, started):
 
 
 def new_run(time_limit_seconds, started):
-    """The search counters shared by both solvers.
-
-    last_improvement is the clock time of the last cheaper timetable (used by the
-    patience rule of MRV + FC); patience_hit records that the patience rule stopped it.
-    """
+    """The search counters shared by both solvers."""
     return {"deadline": started + max(0.0, float(time_limit_seconds)), "nodes": 0,
             "stopped": False, "exhausted": False, "solutions": 0, "best_cost": None,
             "first_solution_seconds": None, "started": started, "why": None,
+            "seating_why": None, "seating_cache": {},
             "last_improvement": None, "patience_hit": False}
 
 
@@ -493,6 +584,8 @@ def solve_plain(inputs, settings, time_limit_seconds=60):
     if out_of_time(run):                       # time limit 0: not even one node
         return make_result("plain", None, inputs, settings, run, started)
     ctx = build_context(inputs, settings)
+    ctx["inputs"] = inputs
+    ctx["settings"] = settings
     problem = impossible_before_search(ctx)
     if problem is not None:
         run["exhausted"] = True
@@ -520,7 +613,7 @@ def plain_search(k, assignment, ctx, run):
     if out_of_time(run):
         return False
     if k == len(ctx["courses"]):
-        return True
+        return assignment_sessions_seatable(assignment, ctx["inputs"], ctx["settings"], run)
     course = ctx["courses"][k]
     for slot in ctx["slots"]:
         if not slot_is_consistent(course, slot, assignment, ctx):
@@ -553,6 +646,8 @@ def solve_mrv_fc(inputs, settings, time_limit_seconds=60):
     if out_of_time(run):
         return make_result("mrv_fc", None, inputs, settings, run, started)
     ctx = build_context(inputs, settings)
+    ctx["inputs"] = inputs
+    ctx["settings"] = settings
     problem = impossible_before_search(ctx)
     if problem is not None:
         run["exhausted"] = True
@@ -582,12 +677,9 @@ def spare_seats(course, domain, assignment, ctx):
 
 
 def choose_course_mrv(unassigned, domains, assignment, ctx):
-    """MRV ("minimum remaining values"): pick the course with the FEWEST slots left.
+    """MRV ("minimum remaining values"): pick the course with the FEWEST valid slots.
 
-    In plain words: deal with the hardest course first. If it is going to fail, we find
-    out now, near the top of the tree, instead of after many useless choices.
-    Ties: the course whose slots have the least spare seat capacity (scarcest
-    capacity), then course_code so the run is repeatable.
+    Ties break by largest enrolment first, then course_code for determinism.
     """
     fewest = min(len(domains[code]) for code in unassigned)
     tied = sorted(code for code in unassigned if len(domains[code]) == fewest)
@@ -596,7 +688,7 @@ def choose_course_mrv(unassigned, domains, assignment, ctx):
     best_code = None
     best_key = None
     for code in tied:
-        key = (spare_seats(code, domains[code], assignment, ctx), code)
+        key = (-ctx["size"][code], code)
         if best_key is None or key < best_key:
             best_key = key
             best_code = code
@@ -660,7 +752,8 @@ def mrv_search(assignment, domains, ctx, run, search):
         return
     unassigned = search["unassigned"]
     if not unassigned:
-        search["best"] = record_solution(run, assignment, ctx)
+        if assignment_sessions_seatable(assignment, ctx["inputs"], ctx["settings"], run):
+            search["best"] = record_solution(run, assignment, ctx)
         return
 
     course = choose_course_mrv(unassigned, domains, assignment, ctx)

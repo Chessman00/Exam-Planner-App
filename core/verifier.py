@@ -22,16 +22,27 @@ The file is a list of small check functions, one per rule idea, so each rule can
 pointed at on its own in the viva.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 
 # ===========================================================================
 # Small shared helpers
 # ===========================================================================
 
-def make_violation(rule, session, room, detail):
-    """Build one violation dict. Inputs: rule code, session label, room label, text."""
-    return {"rule": rule, "session": session, "room": room, "detail": detail}
+def make_violation(rule, session, room, detail, check_id=None, location=None):
+    """Build one violation dict with both legacy keys and SPEC check_id/location/message."""
+    loc = location if location is not None else (
+        f"{session} {room}".strip() if session and room else (room or session)
+    )
+    return {
+        "check_id": check_id or rule,
+        "rule": rule,
+        "location": loc,
+        "message": detail,
+        "session": session,
+        "room": room,
+        "detail": detail,
+    }
 
 
 def time_to_minutes(text):
@@ -181,7 +192,8 @@ def best_usable_seats(room, blocked_seats, gap):
 def read_settings(raw_inputs):
     """Return the timetable settings as numbers, or None when there are none.
 
-    Output: {"dates": set of text, "day_start": min, "day_end": min, "wait": min}.
+    Output: {"dates": set of text, "day_start": min, "day_end": min, "wait": min,
+             "alpha": float, "beta": float, "gap": int, "max_courses_per_room": int}.
     """
     settings = raw_inputs.get("settings")
     if settings is None:
@@ -191,6 +203,10 @@ def read_settings(raw_inputs):
         "day_start": time_to_minutes(settings["day_start"]),
         "day_end": time_to_minutes(settings["day_end"]),
         "wait": int(settings["wait_minutes"]),
+        "alpha": float(settings.get("alpha", 1.0)),
+        "beta": float(settings.get("beta", 1.0)),
+        "gap": int(settings.get("gap", 1)),
+        "max_courses_per_room": int(settings.get("max_courses_per_room", 2)),
     }
 
 
@@ -228,7 +244,8 @@ def read_timetable_rows(timetable, rule):
             end = time_to_minutes(entry["end"])
         except (KeyError, ValueError) as error:
             violations.append(make_violation(
-                rule, "", "", "Exam %s has an unreadable date or time (%s)." % (code, error)))
+                rule, "", "", "Exam %s has an unreadable date or time (%s)." % (code, error),
+                check_id="VT1", location=code))
             continue
         rows.append({"course": code, "date": day, "start": start, "end": end,
                      "label": session_label(day, start)})
@@ -236,42 +253,50 @@ def read_timetable_rows(timetable, rule):
 
 
 def check_t2_session_times(rows, settings, durations):
-    """T2: every exam is on an exam date, starts at a real session start, ends at
-    start + its own duration (D9) and finishes by the daily end time."""
+    """T1/VT1 & T2/VT2: every exam is on an exam date, starts at a real session start,
+    ends at start + its own duration (D9) and finishes by the daily end time."""
     violations = []
     if settings is None or not durations:
         return violations   # without settings there are no session times to compare
+    if settings["day_end"] <= settings["day_start"]:
+        violations.append(make_violation("T2", "", "", (
+            "Daily end time (%s) must be after daily start time (%s)."
+            % (minutes_to_time(settings["day_end"]), minutes_to_time(settings["day_start"]))),
+            check_id="VT1", location="settings"))
+        return violations
     longest = max(durations.values())
     starts = allowed_session_starts(settings, longest)
     allowed_text = ", ".join(minutes_to_time(s) for s in starts) or "none"
     for row in rows:
         code = row["course"]
         if code not in durations:
-            continue   # unknown course: reported under T3
+            continue   # unknown course: reported under VT2/T3
         if row["date"] not in settings["dates"]:
             violations.append(make_violation("T2", row["label"], "", (
                 "Exam %s is on %s, which is not one of the exam dates."
-                % (code, row["date"]))))
+                % (code, row["date"])), check_id="VT2", location=code))
         if row["start"] not in starts:
             violations.append(make_violation("T2", row["label"], "", (
                 "Exam %s starts at %s, which is not a session start (allowed: %s)."
-                % (code, minutes_to_time(row["start"]), allowed_text))))
+                % (code, minutes_to_time(row["start"]), allowed_text)),
+                check_id="VT1", location=code))
         # D9: an exam ends after its OWN duration, not after the longest one.
         expected_end = row["start"] + durations[code]
         if row["end"] != expected_end:
             violations.append(make_violation("T2", row["label"], "", (
                 "Exam %s ends at %s but should end at %s (start + %d minutes)."
                 % (code, minutes_to_time(row["end"]), minutes_to_time(expected_end),
-                   durations[code]))))
+                   durations[code])), check_id="VT1", location=code))
         if expected_end > settings["day_end"] or row["end"] > settings["day_end"]:
             violations.append(make_violation("T2", row["label"], "", (
                 "Exam %s finishes after the daily end time %s."
-                % (code, minutes_to_time(settings["day_end"])))))
+                % (code, minutes_to_time(settings["day_end"]))),
+                check_id="VT1", location=code))
     return violations
 
 
 def check_t3_one_exam_per_course(rows, durations, skipped):
-    """T3: every course has exactly one exam; a skipped course has none (D15);
+    """T2/VT2: every course has exactly one exam; a skipped course has none (D15);
     the timetable holds no course that is not in the course list."""
     violations = []
     counts = {}
@@ -279,21 +304,24 @@ def check_t3_one_exam_per_course(rows, durations, skipped):
         counts[row["course"]] = counts.get(row["course"], 0) + 1
         if row["course"] not in durations:
             violations.append(make_violation("T3", row["label"], "", (
-                "Exam %s is not in the course list." % row["course"])))
+                "Exam %s is not in the course list." % row["course"]),
+                check_id="VT2", location=row["course"]))
     for code in sorted(durations):
         found = counts.get(code, 0)
         if code in skipped:
             if found > 0:
                 violations.append(make_violation("T3", "", "", (
-                    "Course %s was skipped but still appears in the timetable." % code)))
+                    "Course %s was skipped but still appears in the timetable." % code),
+                    check_id="VT2", location=code))
         elif found == 0:
             violations.append(make_violation("T3", "", "", (
-                "Course %s has no exam in the timetable." % code)))
+                "Course %s has no exam in the timetable." % code),
+                check_id="VT2", location=code))
         elif found > 1:
             # D10: sections share one exam, so two slots for one course is a clash.
             violations.append(make_violation("T3", "", "", (
                 "Course %s is scheduled %d times; it must have exactly one exam time."
-                % (code, found))))
+                % (code, found)), check_id="VT2", location=code))
     return violations
 
 
@@ -317,7 +345,8 @@ def check_t4_daily_limit(student_exams):
             if len(per_day[day]) > 2:
                 violations.append(make_violation("T4", "", "", (
                     "Student %s has %d exams on %s (%s); the limit is 2."
-                    % (roll, len(per_day[day]), day, ", ".join(sorted(per_day[day]))))))
+                    % (roll, len(per_day[day]), day, ", ".join(sorted(per_day[day])))),
+                    check_id="VT3", location=f"{roll} @ {day}"))
     return violations
 
 
@@ -352,20 +381,18 @@ def check_t4_session_gap(student_exams, settings, durations):
                         "session between them."
                         % (roll, first["course"], minutes_to_time(first["start"]),
                            second["course"], minutes_to_time(second["start"]),
-                           first["date"]))))
+                           first["date"])), check_id="VT3", location=f"{roll} @ {first['date']}"))
     return violations
 
 
-def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1):
-    """T5 (D3): each session must fit the campus under the seating row rules.
+def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1, max_courses_per_room=2):
+    """T4/VT4: each session must fit the campus under the seating row rules.
 
     For every session (same date and start):
-      - enrolment <= sum over rooms of the best usable seats (gap 1 by default, D18),
+      - enrolment <= sum over rooms of the best usable seats (under gap),
       - flagged students <= the same kind of seats in accessible rooms only (S6),
-      - number of courses <= 2 x number of rooms (S3 allows 2 courses per room).
-    The D24 part of T5 (flagged courses vs accessible rooms) is check_t5_flagged_courses.
-    This is a NECESSARY condition only: passing it does not prove a seating exists.
-    The seating verifier is the final judge.
+      - number of courses <= max_courses_per_room x number of rooms (S3).
+    The flagged-course limit is checked in check_t5_flagged_courses.
     """
     violations = []
     rooms = read_rooms(raw_inputs)
@@ -396,36 +423,23 @@ def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1):
         if enrolment > total_seats:
             violations.append(make_violation("T5", label, "", (
                 "This session has %d students but the campus has only %d usable seats "
-                "under the row rules." % (enrolment, total_seats))))
+                "under the row rules." % (enrolment, total_seats)),
+                check_id="VT4", location=label))
         if flagged > accessible_seats:
             violations.append(make_violation("T5", label, "", (
                 "This session has %d students who need an accessible ground-floor seat "
-                "but only %d such seats exist." % (flagged, accessible_seats))))
-        if len(courses) > 2 * len(rooms):
+                "but only %d such seats exist." % (flagged, accessible_seats)),
+                check_id="VT4", location=label))
+        if len(courses) > max_courses_per_room * len(rooms):
             violations.append(make_violation("T5", label, "", (
                 "This session has %d courses but %d rooms can hold at most %d courses."
-                % (len(courses), len(rooms), 2 * len(rooms)))))
+                % (len(courses), len(rooms), max_courses_per_room * len(rooms))),
+                check_id="VT4", location=label))
     return violations
 
 
-def check_t5_flagged_courses(rows, raw_inputs, attendance, students):
-    """T5 (D3 extended by D24): flagged courses per session must fit the accessible rooms.
-
-    VERIFIER CHANGE (hard rule 8): this check was added because decision D24 extends the
-    D3 capacity check; it is consistent with docs/SPEC.md (it follows from S3 + S6), it
-    does not contradict it.
-
-    Why: a flagged student may only sit in an accessible room (S6), and one room holds
-    at most 2 courses (S3). So in one session, the number of courses with at least one
-    flagged student must be <= 2 x the number of accessible rooms. Every accessible room
-    counts (floor 0, building with ramp AND medical assistance), whatever its seat count.
-    Like the rest of T5 this is a NECESSARY condition only; the seating verifier is the
-    final judge.
-
-    Inputs: rows (read timetable rows), raw_inputs, attendance {course: rolls},
-    students {roll: {"name", "flagged"}}.
-    Output: list of T5 violation dicts, one per session that breaks the limit.
-    """
+def check_t5_flagged_courses(rows, raw_inputs, attendance, students, max_courses_per_room=2):
+    """T4/VT4: flagged courses per session must fit the accessible rooms."""
     violations = []
     rooms = read_rooms(raw_inputs)
     accessible_count = len(accessible_room_keys(raw_inputs, rooms))
@@ -441,24 +455,53 @@ def check_t5_flagged_courses(rows, raw_inputs, attendance, students):
                 if roll in students and students[roll]["flagged"]:
                     flagged_courses.add(code)
                     break   # one flagged student is enough to mark the course
-        if len(flagged_courses) > 2 * accessible_count:
-            violations.append(make_violation("T5", session_label(day, start), "", (
+        if len(flagged_courses) > max_courses_per_room * accessible_count:
+            label = session_label(day, start)
+            violations.append(make_violation("T5", label, "", (
                 "This session has %d courses with students who need an accessible "
                 "ground-floor seat, but %d accessible rooms can hold at most %d courses "
-                "(%s)." % (len(flagged_courses), accessible_count, 2 * accessible_count,
-                           ", ".join(sorted(flagged_courses))))))
+                "(%s)." % (len(flagged_courses), accessible_count,
+                           max_courses_per_room * accessible_count,
+                           ", ".join(sorted(flagged_courses)))),
+                check_id="VT4", location=label))
     return violations
 
 
-def verify_timetable(raw_inputs, timetable, skipped=()):
-    """Check a timetable against T2-T5, recomputed from the raw inputs.
+def compute_timetable_soft_cost(rows, settings, attendance):
+    """T5/VT5: alpha * (distinct dates with >=1 exam) + beta * (distinct students with
+    >=2 exams on one date OR exams on two consecutive calendar dates)."""
+    distinct_dates = len({row["date"] for row in rows})
+    student_dates = {}
+    for row in rows:
+        for roll in set(attendance.get(row["course"], [])):
+            student_dates.setdefault(roll, []).append(row["date"])
+    affected_students = 0
+    one_day = timedelta(days=1)
+    for date_list in student_dates.values():
+        if len(date_list) > len(set(date_list)):
+            affected_students += 1
+            continue
+        parsed = sorted(date.fromisoformat(d) for d in set(date_list))
+        for i in range(len(parsed) - 1):
+            if parsed[i + 1] - parsed[i] == one_day:
+                affected_students += 1
+                break
+    return settings["alpha"] * distinct_dates + settings["beta"] * affected_students
+
+
+def verify_timetable(raw_inputs, timetable, skipped=(), reported_cost=None):
+    """Check a timetable against VT1-VT5, recomputed from the raw inputs.
 
     Inputs: raw_inputs (plain dicts), timetable (list of dicts), skipped (course codes
-    the user chose to skip, D15).
+    the user chose to skip, D15), reported_cost (optional float from solver stats for VT5).
     Output: list of violation dicts; empty means verified.
     """
     skipped = set(str(code) for code in skipped)
-    settings = read_settings(raw_inputs)
+    try:
+        settings = read_settings(raw_inputs)
+    except (KeyError, ValueError, TypeError) as error:
+        return [make_violation("T2", "", "", "Invalid timetable settings (%s)." % error,
+                               check_id="VT1", location="settings")]
     durations = read_durations(raw_inputs)
     attendance = read_attendance(raw_inputs)
     students = read_students(raw_inputs)
@@ -469,8 +512,19 @@ def verify_timetable(raw_inputs, timetable, skipped=()):
     student_exams = exams_per_student(rows, attendance)
     violations += check_t4_daily_limit(student_exams)
     violations += check_t4_session_gap(student_exams, settings, durations)
-    violations += check_t5_capacity(rows, raw_inputs, attendance, students)
-    violations += check_t5_flagged_courses(rows, raw_inputs, attendance, students)
+    gap = settings["gap"] if settings is not None else 1
+    max_courses = settings["max_courses_per_room"] if settings is not None else 2
+    violations += check_t5_capacity(rows, raw_inputs, attendance, students,
+                                    gap=gap, max_courses_per_room=max_courses)
+    violations += check_t5_flagged_courses(rows, raw_inputs, attendance, students,
+                                           max_courses_per_room=max_courses)
+    if reported_cost is not None and settings is not None:
+        recomputed = compute_timetable_soft_cost(rows, settings, attendance)
+        if abs(recomputed - float(reported_cost)) > 1e-6:
+            violations.append(make_violation("T5", "", "", (
+                "Reported soft cost %.6g does not match recomputed T5 cost %.6g."
+                % (float(reported_cost), recomputed)),
+                check_id="VT5", location="soft_cost"))
     return violations
 
 
@@ -653,16 +707,16 @@ def check_s2_room_not_double_booked(seat_rows, exam_rows):
     return violations
 
 
-def check_s3_courses_and_rows(label, room, seats):
-    """S3: in one room and session, at most 2 courses; each occupied row holds exactly
-    one course; with two courses the occupied rows alternate A-B-A-B."""
+def check_s3_courses_and_rows(label, room, seats, max_courses_per_room=2):
+    """S3: in one room and session, at most max_courses_per_room courses; each occupied
+    row holds exactly one course; with two courses the occupied rows alternate A-B-A-B."""
     violations = []
     where = room_label(room)
     courses = sorted(set(s["course"] for s in seats))
-    if len(courses) > 2:
+    if len(courses) > max_courses_per_room:
         violations.append(make_violation("S3", label, where, (
-            "This room holds %d courses (%s); the limit is 2."
-            % (len(courses), ", ".join(courses)))))
+            "This room holds %d courses (%s); the limit is %d."
+            % (len(courses), ", ".join(courses), max_courses_per_room))))
     courses_per_row = {}
     for seat in seats:
         courses_per_row.setdefault(seat["row"], set()).add(seat["course"])
@@ -763,11 +817,12 @@ def check_s6_accessibility(seat_rows, students, accessible):
     return violations
 
 
-def verify_seating(raw_inputs, timetable, seating, gap=1):
+def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2):
     """Check a seating plan against S2-S6, recomputed from the raw inputs.
 
     Inputs: raw_inputs (plain dicts; settings may be None), timetable (list of dicts),
-    seating (list of dicts), gap (empty rows between occupied rows, S4).
+    seating (list of dicts), gap (empty rows between occupied rows, S4),
+    max_courses_per_room (S3, default 2 — the verifier uses it only for S3 checks).
     Sessions come from the timetable: same date and start = one session (S1).
     Timetable rules (T2-T5) are not re-checked here; verify_timetable does that.
     Output: list of violation dicts; empty means verified.
@@ -792,7 +847,7 @@ def verify_seating(raw_inputs, timetable, seating, gap=1):
     by_room = group_by(seat_rows, lambda r: (r["label"], r["room"]))
     for (label, room_key) in sorted(by_room):
         seats = by_room[(label, room_key)]
-        violations += check_s3_courses_and_rows(label, room_key, seats)
+        violations += check_s3_courses_and_rows(label, room_key, seats, max_courses_per_room)
         violations += check_s4_row_gaps(label, room_key, seats, gap)
         by_course = group_by(seats, lambda r: r["course"])
         for course in sorted(by_course):

@@ -1,283 +1,333 @@
-"""All guide, help and glossary text of Smart Exam Planner (G8).
+"""All guide, help, and glossary text for Smart Exam Planner.
 
-Every sentence the user reads that is not data lives here, so one file can be edited
-to change the wording. No streamlit and no logic: only text.
-
-Step lists: each step is a dict with
-    title   - the exact step title from the spec (G3 / G4)
-    short   - a 1-2 word label for the stepper
-    explain - one sentence under the title
-    meaning - the plain-language "What does this mean?" text
+Pure constants and string builders only: NO ``streamlit``, NO ``cloud``, NO I/O.
+``USER_MANUAL.md`` is generated directly from this module via
+``render_user_manual_markdown()`` so the app and repo manual never drift.
 """
+
+from __future__ import annotations
 
 APP_NAME = "Smart Exam Planner"
 TAGLINE = "Plan clash-free exam timetables and seat every student, with every plan checked before you see it."
 
 HOW_IT_WORKS = {
     "Timetable Scheduler": (
-        "Tell the planner your exam dates, daily hours, waiting period, courses, students and "
-        "campus rooms. It places every course in one session so that no student has too many "
-        "exams in a day, and every session fits the seats. You can let one of three methods "
-        "find a timetable, or upload your own and let the planner list every clash with the "
-        "slots that would fix it."),
+        "Choose exam dates, daily hours, waiting period, courses, students, and campus rooms. "
+        "The solver assigns every course to one session so no student sits too many exams in a day "
+        "and every session fits the available seats. You can also upload an existing timetable to "
+        "inspect clashes and pick valid slots."
+    ),
     "Seating Arrangement": (
-        "Give the planner a finished timetable (straight from the scheduler or an upload), "
-        "the campus and the students. It seats every student for every session in one run, "
-        "with empty rows between occupied rows, names in A-Z order and accessible seats first. "
-        "Nothing is released unless every session passes the independent checker."),
+        "Start from the scheduler's verified timetable or upload one, add campus and student files, "
+        "and seat every session in one run with empty-row gaps, A-Z student order, and reserved "
+        "accessible ground-floor seating. Nothing is released unless every session verifies."
+    ),
 }
 
-QUICK_START = [
-    "1. Press Load sample data to try everything without any files, or open a tool and follow its seven steps.",
-    "2. In each step fill the form and press its Submit button; a green message means you can press Next.",
-    "3. On the last step review the result and download your Excel file and run report.",
+HOW_IT_WORKS_STEPS = [
+    ("Upload or load demo", "Use clean CSV templates or press Load sample data to try both tools immediately."),
+    ("Generate via queue", "Pick backtracking, MRV + forward checking, or GA. One local worker solves and checks it."),
+    ("Review & download", "Inspect calendars, seat maps, and verification badges, then download verified Excel/CSV files."),
 ]
 
+QUICK_START = [
+    "1. Press Load sample data to try both tools right away, or follow the seven steps with your own CSV files.",
+    "2. Fill each step form and press Submit; a green confirmation unlocks Next.",
+    "3. On step 7 review the verified result and download your Excel/CSV files.",
+]
+
+SEATING_EXCEL_SHEETS = (
+    "seating.xlsx contains three kinds of sheet in order: "
+    "(1) 'Room schedule' — one row per (session, room, course) showing rooms and rows used; "
+    "(2) 'Student seats' — one row per (student, exam) sorted naturally by roll number with frozen header and filter (no accessibility data); "
+    "(3) One sheet per used room — FRONT label, colour-coded seat grid with legend, blocked seats marked X, and a seat list."
+)
+
 # ---------------------------------------------------------------------------
-# Glossary (G6). Rule codes are included so the badges on the result screens map to it.
+# Glossary (includes cloud follow-up concepts clearly marked)
 # ---------------------------------------------------------------------------
 
 GLOSSARY = {
-    "Session": "A fixed time slot on one exam day. Session k starts at the day start plus k times "
-               "(longest exam + waiting period). Exams with the same date and start time share a session.",
-    "Waiting period": "The break in minutes between two sessions, used by invigilators to reset the rooms.",
-    "Clash": "A place where a timetable breaks a rule. The planner shows the exam, the rule and every "
-             "slot where the exam could go instead. You pick a slot or skip the exam.",
-    "Flagged student": "A student who must sit on the ground floor of a building with a ramp and medical "
-                       "assistance. Flags are used for seating but never printed in the Excel files.",
-    "Empty-row gap": "The number of empty rows between two occupied rows of a room. The default is 1.",
-    "Verified plan": "A plan that an independent checker re-calculated from the raw inputs and found "
-                     "without a single rule violation. Only verified plans are shown or exported.",
-    "T1": "T1 Inputs: dates, daily hours, course durations, waiting period, enrolments and rooms are all given.",
-    "T2": "T2 Sessions: sessions fit inside the daily window and the last one ends by the daily end time.",
-    "T3": "T3 One exam per course: every course has exactly one date and session for all its students.",
-    "T4": "T4 Student load: a student sits at most 2 exams a day, with at least one full session between them.",
-    "T5": "T5 Capacity: the students of a session fit the usable seats, and flagged students fit the "
-          "accessible ground-floor seats.",
-    "T6": "T6 Soft goal: use few exam days and avoid students having exams on the same or consecutive days. "
-          "It never overrides T1-T5.",
-    "T7": "T7 Clash handling: every broken rule is shown with all valid slots; nothing changes silently.",
-    "S1": "S1 Input: seating uses the finished timetable and needs no timing inputs.",
-    "S2": "S2 One seat each: every registered student gets exactly one usable seat; blocked seats are never used.",
-    "S3": "S3 Row purity: a room hosts at most 2 courses per session and each occupied row holds one course.",
-    "S4": "S4 Empty rows: occupied rows are separated by the empty-row gap.",
-    "S5": "S5 Name order: students are seated A to Z within each room and course, front to back, left to right.",
-    "S6": "S6 Accessibility: flagged students sit only in accessible ground-floor rooms.",
-    "S7": "S7 All or nothing: every date and session is seated in one run and nothing is released unless all pass.",
+    "Session": "A fixed time slot on one exam day. Session k starts at day start + k × (longest exam + waiting period).",
+    "Waiting period": "Minutes between two consecutive sessions for invigilators to clear and reset rooms.",
+    "Clash": "A timetable rule break. The planner lists the exam, rule, and every valid slot; you pick a slot or skip it.",
+    "Flagged student": "A student who needs floor 0 of a building with a ramp and medical assistance. Used internally, never exported.",
+    "Empty-row gap": "Number of unoccupied rows between consecutive occupied rows in a room (0–5, default 1).",
+    "Verified plan": "A plan rechecked from cleaned inputs by an independent verifier with zero violations.",
+    "Queue": "Waiting list of Generate jobs stored locally in SQLite so the worker processes them in order without freezing the UI.",
+    "Worker": "Single local background thread that claims queued jobs, heartbeats while solving, verifies results, and saves outputs.",
+    "Autoscaling": "Conceptual (cloud follow-up): automatically adjusting the number of workers based on queue length.",
+    "Presigned URL": "Conceptual (cloud follow-up): a temporary signed link allowing secure download of one run's files from object storage.",
+    "Local mode": "Offline laptop mode (MODE=local) using SQLite, local filesystem storage, and one background worker thread.",
+    "T1": "T1 Sessions: session times are floor((end - start + w) / (L + w)) and every exam ends by daily end.",
+    "T2": "T2 One slot per course: every course has exactly one (date, session) from the chosen exam dates.",
+    "T3": "T3 Student load: at most 2 exams per day per student, with at least one full session gap between them.",
+    "T4": "T4 Capacity: session enrolment fits usable seats and flagged students fit eligible accessible ground-floor seats.",
+    "T5": "T5 Soft goal: minimize alpha × exam days + beta × affected students (same-day or consecutive days). Never overrides T1–T4.",
+    "T6": "T6 Clash handling: show the broken rule and all valid slots; never change exams silently.",
+    "T7": "T7 Send to Seating: a verified timetable can be sent straight to Seating Arrangement with data preloaded.",
+    "S1": "S1 Overlapping windows: exams on the same date whose [start, end) windows overlap form one session.",
+    "S2": "S2 One seat each: every registered student gets one usable unblocked seat per exam; no seat shared.",
+    "S3": "S3 Room courses & rotation: 1..max_courses_per_room per room, one course per row, rows cycle in tuple order.",
+    "S4": "S4 Row gap: exactly gap unoccupied rows sit between consecutive occupied rows, skipping fully blocked rows.",
+    "S5": "S5 Name order: flagged first, then A–Z by name (ties by roll_no), front-to-back, left-to-right.",
+    "S6": "S6 Accessibility: flagged students sit only on floor 0 of buildings with ramp AND medical assistance.",
+    "S7": "S7 All or nothing: all sessions are solved together; nothing is released unless every session verifies.",
 }
 
 RULE_CODES = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]
 
 # ---------------------------------------------------------------------------
-# Step texts (G3 and G4)
+# 7-step guides for both tools
 # ---------------------------------------------------------------------------
 
 TIMETABLE_STEPS = [
-    {"title": "Choose exam dates", "short": "Dates",
-     "explain": "Pick the first and last day of the exam period.",
-     "meaning": "These are the days on which exams may be held. Tick the weekend box only if exams "
-                "may also take place on Saturdays and Sundays. More dates give the planner more room."},
-    {"title": "Set the daily start and end time and the waiting period", "short": "Times",
-     "explain": "Say when each exam day starts and ends and how long the break between sessions is.",
-     "meaning": "The day is cut into sessions. The longest exam sets the session length; the waiting "
-                "period is added between sessions. The two penalty settings let you balance fewer "
-                "exam days against giving students more rest between exams."},
-    {"title": "Add courses and their durations", "short": "Courses",
-     "explain": "List every course code with the length of its exam in minutes.",
-     "meaning": "Each course gets exactly one exam. The longest duration decides how long a session is. "
-                "Edit the table directly or upload courses.csv. The preview shows the sessions of one day."},
-    {"title": "Upload students and attendance", "short": "Students",
-     "explain": "Upload the student list, one attendance file per course, and the campus files.",
-     "meaning": "The planner needs to know who sits which exam and which rooms exist. The campus "
-                "(buildings, rooms, blocked seats) is a second section on this step because the "
-                "capacity check needs it. Use the template buttons to see the exact columns."},
-    {"title": "Readiness check (capacity and possible clashes)", "short": "Readiness",
-     "explain": "See whether your data can possibly work before any search starts.",
-     "meaning": "Red items are sure problems: no timetable can exist until you fix them. Amber items "
-                "are tight spots that may make the search slow. Green means you are ready to generate."},
-    {"title": "Choose a method and generate", "short": "Generate",
-     "explain": "Pick how to search, set a time limit and press Generate.",
-     "meaning": "Plain backtracking is the simple baseline. MRV + forward checking is smarter and "
-                "usually faster. The genetic algorithm evolves many timetables. You can also upload your "
-                "own timetable to have it checked. The time limit stops a long search."},
-    {"title": "Review, fix clashes (pick a suggested slot or skip the exam), and download the Excel file",
-     "short": "Review",
-     "explain": "Read what happened, fix any clash and download your files.",
-     "meaning": "A clash means a rule is broken. Choose one of the suggested slots or skip the exam, then "
-                "press Apply. Nothing changes unless you press Apply. The Excel file is offered only when "
-                "no clash is left and the plan is verified."},
+    {
+        "title": "Exam dates",
+        "short": "Dates",
+        "explain": "Choose one or more distinct exam dates for the schedule.",
+        "meaning": "Exams can only be placed on your chosen dates. Past dates are allowed with a warning relative to the configured timezone.",
+    },
+    {
+        "title": "Daily start, end and waiting period",
+        "short": "Times",
+        "explain": "Set daily exam hours, the break between sessions, and the soft-cost weights.",
+        "meaning": "Session length equals the longest exam duration. The waiting period (0–120 min) separates consecutive sessions. Alpha and beta balance exam days vs close exams.",
+    },
+    {
+        "title": "Courses and durations",
+        "short": "Courses",
+        "explain": "List every course code and its exam duration in minutes.",
+        "meaning": "Edit the table or upload courses.csv. The longest course duration determines how many sessions fit inside each day.",
+    },
+    {
+        "title": "Students, attendance and campus",
+        "short": "Data",
+        "explain": "Upload students, attendance files, buildings, rooms, and optional blocked seats.",
+        "meaning": "Formatting issues are shown in a Formatting fixes card and never applied until you click Apply fixes.",
+    },
+    {
+        "title": "Settings and readiness check",
+        "short": "Readiness",
+        "explain": "Configure seating gap and room sharing, then review capacity and clash checks.",
+        "meaning": "Capacity shortfalls appear as informational warnings; only invalid input stops you from proceeding to Generate.",
+    },
+    {
+        "title": "Generate",
+        "short": "Generate",
+        "explain": "Pick a solving method and time limit (5–600 s), then queue the job.",
+        "meaning": "The local background worker runs one job at a time. Live status polls every second showing queue position and GA generation progress.",
+    },
+    {
+        "title": "Review, fix clashes and download",
+        "short": "Review",
+        "explain": "Inspect the calendar grid and table, fix any clashes, and download verified files.",
+        "meaning": "Only verified timetables offer timetable_YYYY-MM-DD.xlsx and timetable_YYYY-MM-DD.csv downloads plus Send to Seating.",
+    },
 ]
 
 SEATING_STEPS = [
-    {"title": "Load the timetable (from the scheduler or an upload)", "short": "Timetable",
-     "explain": "Use the timetable you just made, or upload one.",
-     "meaning": "Seating needs to know which course sits when. Exams with the same date and start time "
-                "form one session. An upload can be the timetable.xlsx made by this app or a CSV with "
-                "the columns date, start, end, course_code."},
-    {"title": "Set up the campus (buildings, rooms, blocked seats)", "short": "Campus",
-     "explain": "Upload buildings, rooms and blocked seats, or keep the ones already loaded.",
-     "meaning": "Rooms are grids of rows and columns. Blocked seats (broken or reserved) are never used. "
-                "A building with a ramp and medical assistance offers accessible ground-floor rooms."},
-    {"title": "Upload students and attendance", "short": "Students",
-     "explain": "Upload the student list and one attendance file per course.",
-     "meaning": "Every registered student gets one seat per exam. The flag requires_accessible_ground_floor "
-                "marks students who need an accessible ground-floor seat. Flags never appear in the Excel file."},
-    {"title": "Settings (empty-row gap, method, time limit)", "short": "Settings",
-     "explain": "Choose the empty-row gap, the method and the time limit.",
-     "meaning": "The gap is the number of empty rows between occupied rows (default 1). The method decides "
-                "how the planner searches. The time limit stops a long search."},
-    {"title": "Readiness check", "short": "Readiness",
-     "explain": "See whether the timetable and campus can work before searching.",
-     "meaning": "Red items must be fixed first. Amber items are tight spots. Green means every session "
-                "should fit the campus with your chosen gap."},
-    {"title": "Generate seating for all days", "short": "Generate",
-     "explain": "Press Generate seating to seat every student on every day in one run.",
-     "meaning": "All sessions are solved together. If any session fails, nothing is released and the "
-                "report names the session and the reason."},
-    {"title": "Review, check the verification result, and download the Excel file", "short": "Review",
-     "explain": "Check the verification result, browse the seating by day and download your files.",
-     "meaning": "Verified means an independent checker found no rule broken in any session. Pick a day to "
-                "preview it, then download seating.xlsx and the run report."},
+    {
+        "title": "Timetable",
+        "short": "Timetable",
+        "explain": "Reuse the scheduler's verified timetable or upload a timetable CSV/XLSX.",
+        "meaning": "Data sent from Timetable Scheduler appears completed automatically. Overlapping exams on the same date share a session.",
+    },
+    {
+        "title": "Campus",
+        "short": "Campus",
+        "explain": "Upload buildings, rooms, and optional blocked seats (or reuse loaded data).",
+        "meaning": "Floor 0 buildings with both ramp and medical assistance provide eligible accessible seats.",
+    },
+    {
+        "title": "Students and attendance",
+        "short": "Students",
+        "explain": "Upload students.csv and one attendance_<course>.csv per course.",
+        "meaning": "Roll numbers are read as text and sorted naturally (A2 < A10). Formatting fixes require your approval before use.",
+    },
+    {
+        "title": "Settings",
+        "short": "Settings",
+        "explain": "Set empty-row gap (0–5), max courses per room (1–4), method, time limit (5–600 s), and seed.",
+        "meaning": "These settings apply identically across every session in the run and are saved with the job for reproducible reruns.",
+    },
+    {
+        "title": "Readiness check",
+        "short": "Readiness",
+        "explain": "Inspect sessions, total capacity, accessible seats, and potential clashes.",
+        "meaning": "Red errors mean invalid input. Amber warnings highlight tight capacity before generating.",
+    },
+    {
+        "title": "Generate all sessions",
+        "short": "Generate",
+        "explain": "Submit one queued job to solve and verify every session together.",
+        "meaning": "Nothing is released unless every session passes independent verification (V1–V11).",
+    },
+    {
+        "title": "Review verification and download",
+        "short": "Review",
+        "explain": "Browse room seat maps, Room schedule, and Student seats, then download seating.xlsx.",
+        "meaning": "Only verified runs offer seating_YYYY-MM-DD.xlsx. Failed or unverified runs show the reason and no download.",
+    },
 ]
 
 # ---------------------------------------------------------------------------
-# Widget help: tooltip (help) and one-line example for every input (G5, U7)
+# Widget help tuples: (tooltip, example)
 # ---------------------------------------------------------------------------
 
 HELP = {
     "start_date": ("First day on which an exam may be held.", "Example: 2027-01-11"),
-    "end_date": ("Last day on which an exam may be held. Must not be before the first day.", "Example: 2027-01-14"),
-    "weekends": ("Tick to allow exams on Saturdays and Sundays.", "Example: unticked skips Sat and Sun"),
-    "day_start": ("Time the first session of every day starts.", "Example: 09:00"),
-    "day_end": ("Time by which the last exam of the day must end.", "Example: 18:00"),
-    "wait": ("Minutes between two sessions for invigilators and room changes.", "Example: 30"),
-    "alpha": ("Penalty for each exam day used. Higher values pack exams into fewer days.", "Example: 1.0"),
-    "beta": ("Penalty for each student with two exams on the same day or consecutive days. "
-             "Higher values spread exams out.", "Example: 1.0"),
-    "courses_table": ("One row per course: its code and the exam length in minutes.", "Example: C001 and 120"),
-    "courses_file": ("Optional. A courses.csv replaces the table above.", "Example: courses.csv"),
-    "students_file": ("students.csv with roll_no, name and requires_accessible_ground_floor.", "Example: R0001, Asha Rao, false"),
-    "attendance_files": ("Select all attendance files at once. Each must be named attendance_<course_code>.csv.", "Example: attendance_C001.csv"),
-    "buildings_file": ("buildings.csv with building_id, name, floors, medical_assistance, ramp.", "Example: B1, Main Block, 3, true, true"),
-    "rooms_file": ("rooms.csv with building_id, room_id, floor, rows, columns.", "Example: B1, R101, 0, 6, 8"),
-    "blocked_file": ("blocked.csv with building_id, room_id, row, column. May contain only the header.", "Example: B1, R101, 2, 3"),
-    "mode": ("Generate a new timetable, or check one you already have.", "Example: Check my own timetable"),
-    "method": ("How the planner searches. MRV + forward checking is a good default.", "Example: MRV + forward checking"),
-    "time_limit": ("The search stops after this many seconds.", "Example: 60"),
-    "seed": ("Fixes the random choices of the genetic algorithm so a run can be repeated.", "Example: 42"),
-    "timetable_file": ("A timetable.xlsx made by this app, or a CSV with date, start, end, course_code.", "Example: timetable_upload.csv"),
-    "gap": ("Empty rows between two occupied rows of a room. Minimum 1.", "Example: 1"),
-    "source": ("Use the scheduler's timetable or upload one.", "Example: Upload a timetable file"),
-    "clash_choice": ("Pick a valid slot for this exam, or skip the exam.", "Example: 2027-01-12, session 2"),
+    "end_date": ("Last day on which an exam may be held.", "Example: 2027-01-14"),
+    "weekends": ("Tick to include Saturdays and Sundays in the date list.", "Example: unticked skips weekends"),
+    "day_start": ("Time the first session starts each day.", "Example: 09:00"),
+    "day_end": ("Time by which every exam must finish.", "Example: 17:00"),
+    "wait": ("Break in minutes between consecutive sessions (0–120).", "Example: 15"),
+    "alpha": ("Penalty per distinct exam date used (>= 0).", "Example: 1.0"),
+    "beta": ("Penalty per student with same-day or consecutive-day exams (>= 0).", "Example: 1.0"),
+    "courses_table": ("One row per course with duration in minutes (1–600).", "Example: CS101, 120"),
+    "courses_file": ("Optional courses.csv upload replacing the table.", "Example: courses.csv"),
+    "students_file": ("students.csv: roll_no, name, requires_accessible_ground_floor.", "Example: A01, Asha Rao, false"),
+    "attendance_files": ("One CSV per course named attendance_<course_code>.csv.", "Example: attendance_CS101.csv"),
+    "buildings_file": ("buildings.csv: building_id, name, floors, medical_assistance, ramp.", "Example: B1, Main, 3, true, true"),
+    "rooms_file": ("rooms.csv: building_id, room_id, floor, rows, columns.", "Example: B1, R101, 0, 6, 8"),
+    "blocked_file": ("Optional blocked.csv: building_id, room_id, row, column.", "Example: B1, R101, 2, 3"),
+    "mode": ("Generate a new timetable or check an uploaded timetable.", "Example: Check my own timetable"),
+    "method": ("Explicitly pick one of the three CSP methods.", "Example: MRV + forward checking"),
+    "time_limit": ("Maximum solver runtime in seconds (5–600).", "Example: 60"),
+    "seed": ("Random seed for reproducible GA runs.", "Example: 42"),
+    "timetable_file": ("timetable.csv (course_code, date, start_time) or timetable.xlsx.", "Example: timetable.csv"),
+    "gap": ("Empty rows between consecutive occupied rows (0–5).", "Example: 1"),
+    "max_courses_per_room": ("Maximum courses sharing one room in a session (1–4).", "Example: 2"),
+    "source": ("Reuse the scheduler's timetable or upload one.", "Example: Use timetable from Timetable Scheduler"),
+    "clash_choice": ("Pick a valid slot or skip this exam.", "Example: 2027-01-12, session 2"),
+    "seat_day": ("Choose the session/day to preview on the seat map.", "Example: 2027-01-12"),
 }
 
-EMPTY_STATE_HINT = ("Nothing is loaded yet. Fill in this step, or press Load sample data to try the "
-                    "planner with a ready-made demo.")
-
+EMPTY_STATE_HINT = "Nothing is loaded yet. Upload files for this step or press Load sample data to explore the demo."
 LOOKS_GOOD = "Looks good."
 
-# ---------------------------------------------------------------------------
-# Outcomes and errors in plain words (OUTCOMES, G5, G7)
-# ---------------------------------------------------------------------------
-
 OUTCOME_HELP = {
-    "verified": "A plan was found and an independent checker confirmed that no rule is broken.",
-    "invalid_input": "Your files contain errors, so no search was run. Fix the errors in the table and upload again.",
-    "proven_infeasible": "The planner searched every possibility and none works. Add dates, rooms or "
-                         "sessions, or shorten the exams, then try again.",
-    "search_limit": "No verified plan was found before the time limit. Try a longer time limit, "
-                    "another method or more capacity. No plan is shown because none passed the check.",
+    "verified": "A plan was found and independently verified with zero violations.",
+    "success": "A plan was found and independently verified with zero violations.",
+    "invalid_input": "No plan can be generated. Fix the CSV errors below and upload the corrected files.",
+    "proven_infeasible": "The search exhausted all possibilities and proved no valid plan exists. Add dates, rooms, or relax settings.",
+    "infeasible": "The search exhausted all possibilities and proved no valid plan exists. Add dates, rooms, or relax settings.",
+    "search_limit": "The time limit expired before a verified plan was found. Try a longer limit or another method.",
+    "limit_reached": "The time limit expired before a verified plan was found. Try a longer limit or another method.",
+    "failed": "The job failed unexpectedly. Check System Status or Run History and resubmit as a new run.",
 }
 
-NOT_VERIFIED_NOTE = "No plan is shown because only verified plans are released."
-
-CLASH_HELP = ("A clash means the timetable breaks the rule shown on the badge. Choose one of the "
-              "suggested slots or skip the exam, then press Apply. Nothing changes until you do.")
-
-NO_VALID_SLOT = "No slot can hold this exam without breaking a rule. You can skip it."
-
+NOT_VERIFIED_NOTE = "No download is shown because only verified plans are released."
+CLASH_HELP = "Pick a valid slot or skip the exam, then press Apply. Every rule (T1–T5) is rechecked immediately."
+NO_VALID_SLOT = "No valid slot fits this exam with the other exams fixed. You can skip it."
 SKIP_OPTION = "Skip this exam"
+BADGE_HELP = "Error badge: hard rule break. Warning badge: soft cost or tight spot. Info badge: informational note."
 
-BADGE_HELP = ("Red badge: a hard rule is broken. Amber badge: a soft cost or tight spot. "
-              "Blue badge: information. The code (T1-T7, S1-S7) is explained in the glossary.")
-
-# ---------------------------------------------------------------------------
-# Messages and card texts used by app.py and the pages (G8). Strings with %d / %s are
-# filled in with the % operator by the caller.
-# ---------------------------------------------------------------------------
-
-HELP["seat_day"] = ("Choose the exam day whose seating you want to preview.", "Example: 2027-01-12")
-
-SAMPLE_BUTTON_HELP = "Fills both tools with a ready demo."
-SAMPLE_SPINNER = "Loading the demo…"
-HOME_SAMPLE_TITLE = "Try it without any files"
-HOME_SAMPLE_CAPTION = "Loads a demo of 60 students, 6 courses and 3 rooms into both tools."
-HOME_SAMPLE_HELP = "Fills both tools with a ready demo so you can try every step."
-HOME_SAMPLE_SPINNER = "Loading the demo and preparing a timetable for the seating tool…"
+SAMPLE_BUTTON_HELP = "Loads the demo dataset into both tools."
+SAMPLE_SPINNER = "Loading sample data…"
+HOME_SAMPLE_TITLE = "Try it with sample data"
+HOME_SAMPLE_CAPTION = "Loads a ready-made campus, courses, students, and attendance into both tools."
+HOME_SAMPLE_HELP = "Fills both tools with sample data so you can step through immediately."
+HOME_SAMPLE_SPINNER = "Loading sample data into both tools…"
 HOME_SAMPLE_DONE = "Sample data loaded into both tools."
-HOME_SAMPLE_ALREADY = "Sample data is loaded in both tools."
+HOME_SAMPLE_ALREADY = "Sample data is already loaded."
 HOME_TOOL_CARDS = {
-    "timetable": ("&#128197;", "Timetable Scheduler",
-                  "Place every course in one session, keep each student's load fair and fix clashes "
-                  "before they happen."),
-    "seating": ("&#129681;", "Seating Arrangement",
-                "Seat every student for every session, with empty rows, A-Z order and accessible "
-                "seats first."),
+    "timetable": (
+        "&#128197;",
+        "Timetable Scheduler",
+        "Build clash-free exam timetables with capacity checks and interactive clash fixing.",
+    ),
+    "seating": (
+        "&#129681;",
+        "Seating Arrangement",
+        "Seat every session with empty-row gaps, Okabe-Ito room maps, and accessible priority.",
+    ),
 }
 
 MSG = {
-    # shared
-    "fix_red": "Fix the red items before generating. Use Back to change the inputs.",
-    "ready_timetable": "You can generate a timetable.",
-    "ready_seating": "You can generate the seating.",
-    "no_new_files": "No new files were uploaded, so the data already loaded is kept.",
-    "no_new_campus": "No new files were uploaded, so the campus already loaded is kept.",
-    "no_new_people": "No new files were uploaded, so the students already loaded are kept.",
+    "fix_red": "Invalid inputs must be fixed before generating.",
+    "ready_timetable": "Ready to queue a Timetable Scheduler job.",
+    "ready_seating": "Ready to queue a Seating Arrangement job.",
+    "no_new_files": "No new files uploaded; keeping current data.",
+    "no_new_campus": "No new campus files uploaded; keeping current campus.",
+    "no_new_people": "No new student files uploaded; keeping current students and attendance.",
     "file_missing": "The file is missing.",
     "upload_file_fix": "Upload %s.",
-    # timetable page
-    "tt_last_before_first": "The last day is before the first day. Pick a last day on or after the first day.",
-    "tt_no_weekday": "No weekday lies between these days. Tick 'Include weekends' or widen the range.",
-    "tt_dates_ok": "%d exam days chosen.",
-    "tt_day_before_start": "The day ends before it starts. Choose an end time later than the start time.",
-    "tt_times_ok": "Day from %s to %s, waiting period %d minutes.",
-    "tt_day_too_short": "The day is too short for the longest exam. Go back and lengthen the day.",
-    "tt_session_preview": "**Session preview**: longest exam %d minutes, waiting period %d minutes, %d sessions per day.",
-    "tt_courses_ok": "%d courses saved.",
+    "tt_last_before_first": "Last date cannot be before first date.",
+    "tt_no_weekday": "No weekday falls in this range. Include weekends or widen the range.",
+    "tt_dates_ok": "%d exam date(s) selected.",
+    "tt_day_before_start": "Daily end time must be after daily start time.",
+    "tt_times_ok": "Day window %s–%s, waiting period %d min.",
+    "tt_day_too_short": "Daily window is too short for the longest exam.",
+    "tt_session_preview": "**Session preview**: longest exam %d min, waiting period %d min, %d session(s)/day.",
+    "tt_courses_ok": "%d course(s) saved.",
     "tt_students_ok": "%d students, %d courses, %d rooms loaded.",
-    "tt_templates": "**Templates**: download an example of each file.",
-    "tt_solving_note": "Verifying %d sessions is part of the run; only a verified plan is shown.",
-    "tt_upload_first": "Upload your timetable file first, or choose 'Generate a new timetable'.",
-    "tt_upload_clashes": "Your uploaded timetable has %d clash(es). Fix them below.",
-    "tt_what_happened": "Method: %s. Time taken: %.1f seconds. Outcome: %s.",
-    "tt_what_counts": "Clashes found: %d. Clashes fixed: %d. Exams skipped: %d.",
-    "tt_not_verified_outcome": "not verified — %d clash(es) remain",
-    "tt_not_verified_help": "The timetable still has clashes or has not passed the independent check. "
-                            "Fix the clashes below; it becomes verified when none is left.",
-    "tt_heading": "Timetable",
+    "tt_templates": "**Templates**: download exact CSV headers for each upload.",
+    "tt_upload_first": "Upload a timetable file first, or choose 'Generate a new timetable'.",
+    "tt_upload_clashes": "Uploaded timetable has %d clash(es). Fix them below.",
+    "tt_what_happened": "Method: %s · Time: %.2f s · Outcome: %s · Worker: %s.",
+    "tt_what_counts": "Clashes found: %d · Clashes fixed: %d · Exams skipped: %d.",
+    "tt_not_verified_outcome": "not verified (%d clash(es) remain)",
+    "tt_not_verified_help": "Fix all clashes below so the plan passes verification and unlocks downloads.",
+    "tt_heading": "Verified timetable",
     "tt_heading_unverified": "Timetable — not verified (%d clash(es))",
-    "tt_skipped": "Skipped exams (not scheduled, not seated): ",
+    "tt_skipped": "Skipped exams (not included in downloads): ",
     "tt_clashes_heading": "Clashes to fix",
-    "tt_verifier_breaks": "The independent check found rule breaks, so no Excel file is offered.",
-    "tt_all_good": "No clashes. The independent check found no rule broken (verified).",
-    "tt_xlsx_later": "timetable.xlsx is offered once no clash is left and the plan is verified.",
-    "tt_continue": "Continue to Seating Arrangement",
-    "tt_check_method": "Check of your uploaded timetable",
-    "tt_failed_card": "No timetable was produced, so only the run report is offered.",
-    # seating page
-    "se_upload_first": "Upload a timetable file first (timetable.xlsx from this app, or a CSV).",
-    "se_timetable_ok": "%d exams in %d sessions found.",
-    "se_campus_ok": "%d buildings and %d rooms loaded.",
-    "se_students_ok": "%d students loaded.",
-    "se_need_files": "Attendance files needed: ",
-    "se_settings_ok": "Gap %d, %s, %d seconds.",
-    "se_gap_note": "Empty-row gap: **%d** (change it in step 4).",
-    "se_solving_note": "Verifying %d sessions is part of the run; nothing is released unless all pass.",
-    "se_verified": "Verified: all %d sessions passed the independent check with no rule broken.",
-    "se_what_happened": "%d students seated in %d sessions. Clashes found: 0. Clashes fixed: 0.",
-    "se_by_day": "Seating by day",
-    "se_seats_that_day": "%d seats on %s (%d in total).",
-    "se_failed_card": "No seating was produced, so only the run report is offered.",
-    "se_upload_overlap": "Your uploaded timetable breaks a rule the seating tool cannot fix. "
-                         "Correct it in the Timetable Scheduler (Check my own timetable) and upload it again.",
+    "tt_verifier_breaks": "Independent verification found violations; downloads are disabled.",
+    "tt_all_good": "Verified: zero violations found.",
+    "tt_xlsx_later": "Downloads appear only after the timetable verifies with zero clashes.",
+    "tt_continue": "Send to Seating",
+    "tt_check_method": "Check of uploaded timetable",
+    "tt_failed_card": "Run did not verify. No downloads are offered; details are saved in Run History.",
+    "se_upload_first": "Upload a timetable file first.",
+    "se_timetable_ok": "%d exam(s) across %d session(s) loaded.",
+    "se_campus_ok": "%d building(s) and %d room(s) loaded.",
+    "se_students_ok": "%d student(s) loaded.",
+    "se_need_files": "Attendance files expected: ",
+    "se_settings_ok": "Gap %d · Max courses/room %d · %s · %d s.",
+    "se_verified": "Verified: all %d session(s) passed independent checks.",
+    "se_what_happened": "%d student(s) seated across %d session(s) · Clashes found: 0 · Clashes fixed: 0.",
+    "se_by_day": "Room seat map & schedules",
+    "se_failed_card": "Run did not verify. No download is offered; details are saved in Run History.",
+    "se_upload_overlap": "Uploaded timetable has overlapping student exams or rule violations.",
 }
+
+
+def render_user_manual_markdown() -> str:
+    """Build USER_MANUAL.md content deterministically from this module."""
+    lines: list[str] = [
+        f"# {APP_NAME} — User Manual",
+        "",
+        TAGLINE,
+        "",
+        "## Quick start",
+        "",
+        *QUICK_START,
+        "",
+        "## How it works",
+        "",
+    ]
+    for tool_name, desc in HOW_IT_WORKS.items():
+        lines.extend([f"### {tool_name}", "", desc, ""])
+
+    lines.extend(["## Output Excel sheets (`seating.xlsx`)", "", SEATING_EXCEL_SHEETS, ""])
+
+    for heading, steps in (
+        ("Timetable Scheduler — 7 steps", TIMETABLE_STEPS),
+        ("Seating Arrangement — 7 steps", SEATING_STEPS),
+    ):
+        lines.extend([f"## {heading}", ""])
+        for idx, info in enumerate(steps, start=1):
+            lines.extend([f"{idx}. **{info['title']}** — {info['explain']}", f"   {info['meaning']}"])
+        lines.append("")
+
+    lines.extend(["## Outcomes", ""])
+    for key in ("success", "invalid_input", "infeasible", "limit_reached", "failed"):
+        lines.append(f"- **{key.replace('_', ' ').title()}**: {OUTCOME_HELP[key]}")
+    lines.append("")
+
+    lines.extend(["## Glossary", ""])
+    for term, desc in GLOSSARY.items():
+        lines.append(f"- **{term}**: {desc}")
+    lines.append("")
+    return "\n".join(lines)

@@ -1,0 +1,8 @@
+# Development-only dependencies — never installed by the app itself.
+# Install with: pip install -r requirements-dev.txt
+
+# UI screenshots for visual QA (Phase 4)
+playwright>=1.40
+
+# Optional: test coverage reporting
+pytest-cov>=4.0

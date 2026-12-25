@@ -10,12 +10,13 @@ import re
 import pytest
 from openpyxl import load_workbook
 
-from core.excel_export import run_report_txt, seating_xlsx, timetable_xlsx
+from core.excel_export import run_report_txt, seating_xlsx, timetable_csv, timetable_xlsx
 from core.scheduler_backtracking import solve_mrv_fc as solve_timetable
 from core.seating_backtracking import solve_mrv_fc as solve_seating
 from conftest import build_inputs, build_settings
 
 DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SESSION_HEADING = re.compile(r"^Session \d+ - \d{2}:\d{2}-\d{2}:\d{2}$")
 FORBIDDEN_WORDS = ("requires_accessible", "accessible", "flag")
 
 
@@ -57,7 +58,7 @@ def first_row(sheet):
 
 
 def bold_row_texts(sheet):
-    """Text of every bold row below the header (course heading rows)."""
+    """Text of every bold row below the header (session/course heading rows)."""
     texts = []
     for row in sheet.iter_rows(min_row=2):
         if any(cell.value is not None and cell.font and cell.font.bold for cell in row):
@@ -66,20 +67,19 @@ def bold_row_texts(sheet):
 
 
 # ---------------------------------------------------------------------------
-# timetable.xlsx
+# timetable.xlsx & timetable.csv
 # ---------------------------------------------------------------------------
 
 def test_timetable_sheet_order_and_names(plans):
     timetable = plans[0].plan
     workbook = open_workbook(timetable_xlsx(timetable, []))
-    assert workbook.sheetnames[0] == "Summary"
-    assert workbook.sheetnames[1:] == day_names(timetable)
-    assert all(DATE_NAME.match(name) for name in workbook.sheetnames[1:])
+    assert workbook.sheetnames == day_names(timetable)
+    assert all(DATE_NAME.match(name) for name in workbook.sheetnames)
 
 
 def test_timetable_header_and_freeze_and_widths(plans):
     workbook = open_workbook(timetable_xlsx(plans[0].plan, []))
-    for sheet in workbook.worksheets[1:]:
+    for sheet in workbook.worksheets:
         assert first_row(sheet)[:5] == ["Session", "Start", "End", "Course", "Students"]
         assert sheet.freeze_panes is not None
         assert sheet.freeze_panes.endswith("2")  # header row 1 frozen
@@ -87,16 +87,17 @@ def test_timetable_header_and_freeze_and_widths(plans):
             assert sheet.column_dimensions[letter].width, letter + " width not set"
 
 
-def test_timetable_every_course_has_bold_heading_and_row(plans):
+def test_timetable_rows_grouped_by_session_with_bold_heading(plans):
     timetable = plans[0].plan
     workbook = open_workbook(timetable_xlsx(timetable, []))
     for day in day_names(timetable):
         sheet = workbook[day]
         headings = bold_row_texts(sheet)
+        assert headings, day
+        assert all(SESSION_HEADING.match(h) for h in headings), headings
         text = " ".join(str(v) for v in all_cell_values_of(sheet))
         for entry in timetable:
             if entry.date.isoformat() == day:
-                assert any(entry.course_code in h for h in headings), entry.course_code
                 assert entry.course_code in text
 
 
@@ -112,12 +113,13 @@ def test_timetable_student_counts_present(plans):
         assert entry.student_count in values or str(entry.student_count) in values
 
 
-def test_timetable_lists_skipped_on_summary(plans):
+def test_timetable_excludes_skipped_from_files(plans):
     timetable = [e for e in plans[0].plan if e.course_code != "C4"]
     workbook = open_workbook(timetable_xlsx(timetable, ["C4"]))
-    summary_text = " ".join(str(v) for v in all_cell_values_of(workbook["Summary"]))
-    assert "C4" in summary_text
-    assert "skip" in summary_text.lower()
+    all_text = " ".join(str(v) for v in all_cell_values(workbook))
+    assert "C4" not in all_text
+    csv_text = timetable_csv(timetable).decode("utf-8")
+    assert "C4" not in csv_text
 
 
 def test_timetable_no_accessibility_flag(plans):

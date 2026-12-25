@@ -1,5 +1,16 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.venv/
+.env
+smart_exam_planner.db
+smart_exam_planner.db-shm
+smart_exam_planner.db-wal
+logs/
+runs/
 experiments/plots/
 experiments/results.csv
+experiments/load_test_results.csv
+
+.snapshot/
+.claude/

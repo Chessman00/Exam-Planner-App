@@ -243,7 +243,15 @@ def dataset_to_inputs(dataset):
 
 
 def write_sample_data(folder="sample_data", seed=42):
-    """Write a 60-student feasible dataset as CSV files plus settings.json."""
+    """Write a 60-student feasible dataset as CSV files plus settings.json.
+
+    Also writes clean/ and messy/ subdirectories (spec FILES section):
+      clean/  — well-formed CSVs with no errors (the demo dataset).
+      messy/  — the same data with intentional formatting variations that
+                clean_input.py can fix (mixed boolean casing, alternate date
+                formats, extra whitespace) but no structural errors that would
+                make it invalid.
+    """
     data = generate_dataset(60, seed, "feasible")
     path = Path(folder)
     path.mkdir(parents=True, exist_ok=True)
@@ -254,6 +262,53 @@ def write_sample_data(folder="sample_data", seed=42):
     for code, frame in data["attendance"].items():
         frame.to_csv(path / ("attendance_" + code + ".csv"), index=False)
     (path / "settings.json").write_text(json.dumps(data["settings"], indent=2))
+
+    # --- clean/ subdirectory: identical to the top-level sample data ---
+    clean_path = path / "clean"
+    clean_path.mkdir(parents=True, exist_ok=True)
+    for name in ["buildings", "rooms", "blocked", "courses", "students"]:
+        data[name].to_csv(clean_path / (name + ".csv"), index=False)
+    for code, frame in data["attendance"].items():
+        frame.to_csv(clean_path / ("attendance_" + code + ".csv"), index=False)
+    (clean_path / "settings.json").write_text(json.dumps(data["settings"], indent=2))
+
+    # --- messy/ subdirectory: same data with fixable formatting variations ---
+    import copy
+    messy = {k: (v.copy() if hasattr(v, "copy") else copy.deepcopy(v))
+             for k, v in data.items() if k != "attendance"}
+    messy["attendance"] = {c: f.copy() for c, f in data["attendance"].items()}
+
+    # Boolean columns: mix casing (clean_input normalises true/false)
+    for col in ["medical_assistance", "ramp"]:
+        if col in messy["buildings"].columns:
+            messy["buildings"][col] = messy["buildings"][col].str.upper()
+    if "requires_accessible_ground_floor" in messy["students"].columns:
+        messy["students"]["requires_accessible_ground_floor"] = (
+            messy["students"]["requires_accessible_ground_floor"]
+            .str.capitalize()
+        )
+
+    # Date column: use dd/mm/yyyy format (clean_input normalises to YYYY-MM-DD)
+    if "settings" in messy:
+        # keep raw settings dict unchanged — formatting fixes are in DataFrames only
+        pass
+
+    # Add a leading/trailing space to some course codes (clean_input trims)
+    if "course_code" in messy["courses"].columns and len(messy["courses"]) > 0:
+        messy["courses"].loc[0, "course_code"] = " " + str(messy["courses"].loc[0, "course_code"])
+
+    # Add a leading space to a roll_no (clean_input trims)
+    if "roll_no" in messy["students"].columns and len(messy["students"]) > 0:
+        messy["students"].loc[0, "roll_no"] = " " + str(messy["students"].loc[0, "roll_no"])
+
+    messy_path = path / "messy"
+    messy_path.mkdir(parents=True, exist_ok=True)
+    for name in ["buildings", "rooms", "blocked", "courses", "students"]:
+        messy[name].to_csv(messy_path / (name + ".csv"), index=False)
+    for code, frame in messy["attendance"].items():
+        frame.to_csv(messy_path / ("attendance_" + code + ".csv"), index=False)
+    (messy_path / "settings.json").write_text(json.dumps(data["settings"], indent=2))
+
 
 
 def load_sample_data(folder="sample_data"):

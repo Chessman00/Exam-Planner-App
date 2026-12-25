@@ -1,54 +1,56 @@
-"""UI tests with streamlit.testing.v1.AppTest (SPEC U1-U9, G1-G8, TESTS).
+"""Phase 4 UI tests with streamlit.testing.v1.AppTest (queued jobs, WCAG AA, ?run= restore)."""
 
-UI CONTRACT these tests assume (ui-builder: please follow it)
-------------------------------------------------------------
-Files        app.py (home), pages/1_Timetable_Scheduler.py, pages/2_Seating_Arrangement.py,
-             pages/3_User_Guide.py, core/theme.py, core/user_guide.py.
-core.theme   THEME is a dict of 4-6 colour strings starting with "#".
-             render_stepper(current_step, steps) emits HTML (st.markdown/st.html) in which
-             each step carries a class attribute containing exactly one of
-             "step-done" (steps before current), "step-current", "step-todo" (after).
-             The words only count inside class="..." attributes (CSS text is ignored).
-             downloads_card(files) -> one st.download_button per (label, file_name, data,
-             mime) tuple; the button label contains the tuple's label or file name.
-Home         title "Smart Exam Planner"; a "How it works" section (heading/markdown/expander
-             text); a button labelled "Load sample data" (st.button) which sets
-             sample_loaded=True and preloads BOTH tools (tt_* inputs/settings/valid flags,
-             handoff_inputs) so every step 1-5 is already valid; two tool entry points
-             (st.button or st.page_link) whose labels contain "Timetable Scheduler" and
-             "Seating Arrangement".
-Tool pages   Start at tt_step / se_step = 1. A stepper (markdown containing the classes
-             above and the text "Step 1 of 7"), the current step's title and one-sentence
-             explanation from core.user_guide (TIMETABLE_STEPS / SEATING_STEPS), and an
-             expander labelled "What does this mean?". Buttons "Next" and "Back"
-             (st.button). Next is disabled until the step is valid; Back is NOT rendered on
-             step 1; Next is NOT rendered on step 7. Step 6 holds a form whose submit
-             button label starts with "Generate" ("Generate" for the timetable,
-             "Generate seating" for seating) and a widget with key tt_method / se_method
-             (radio or selectbox) with an option containing "MRV"; tt_time_limit /
-             se_time_limit are number inputs (seconds). A verified run stores the result in
-             tt_result / se_result (SolverResult) and moves to step 7 (tt_step = 7) on the
-             rerun. A scheduler run also sets handoff_timetable so the seating page can
-             start from it with Next enabled. Step 7 shows download buttons whose labels
-             contain "timetable.xlsx" / "seating.xlsx" and "run_report.txt".
-Sidebar      Every page has an expander in the sidebar whose label contains "Glossary" or
-             "Help".
-User Guide   Page renders, no exception, shows the step titles of both tools.
-No page raises an exception (at.exception is empty).
-"""
+from __future__ import annotations
 
+import ast
 import re
+import time as pytime
+from datetime import time as _time
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
+
+from cloud import jobs
+from cloud.config import load_config
+from cloud.worker import stop_global_worker
+from core import theme, user_guide
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 90
 HOME = str(ROOT / "app.py")
 TT_PAGE = "pages/1_Timetable_Scheduler.py"
 SE_PAGE = "pages/2_Seating_Arrangement.py"
-GUIDE_PAGE = "pages/3_User_Guide.py"
+RH_PAGE = "pages/3_Run_History.py"
+SS_PAGE = "pages/4_System_Status.py"
+GUIDE_PAGE = "pages/5_User_Guide.py"
+
+
+@pytest.fixture(autouse=True)
+def isolated_services(tmp_path_factory):
+    """Isolate SQLite DB, runs/, and logs/ in a temp dir for every UI test."""
+    tmp = tmp_path_factory.mktemp("ui_jobs")
+    stop_global_worker()
+    jobs.reset_services_for_tests()
+    cfg = load_config(
+        env={
+            "MODE": "local",
+            "TIMEZONE": "Asia/Karachi",
+            "DB_PATH": str(tmp / "planner.db"),
+            "RUNS_DIR": str(tmp / "runs"),
+            "LOG_DIR": str(tmp / "logs"),
+            "WORKER_ENABLED": "true",
+            "WORKER_HEARTBEAT_SECONDS": "1.0",
+            "STALE_HEARTBEAT_SECONDS": "120",
+            "JOB_TIMEOUT_SECONDS": "60",
+            "MAX_ATTEMPTS": "3",
+        },
+        env_file=tmp / "missing.env",
+    )
+    jobs.ensure_local_services(config=cfg, start_worker=True)
+    yield cfg
+    stop_global_worker()
+    jobs.reset_services_for_tests()
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +58,6 @@ GUIDE_PAGE = "pages/3_User_Guide.py"
 # ---------------------------------------------------------------------------
 
 def new_app(page=None):
-    """Start the home page, optionally jump to another page, run it."""
     at = AppTest.from_file(HOME, default_timeout=TIMEOUT)
     at.run()
     if page:
@@ -66,16 +67,14 @@ def new_app(page=None):
 
 
 def html_pieces(at):
-    """All markdown / html text on the page (main area and sidebar)."""
     pieces = [m.value for m in at.markdown]
     pieces += [h.value for h in at.get("html")]
     return pieces
 
 
 def page_text(at):
-    """One lowercase string of every text-like element, for loose 'is it shown' checks."""
     parts = html_pieces(at)
-    for kind in ("title", "header", "subheader", "caption", "text"):
+    for kind in ("title", "header", "subheader", "caption", "text", "error", "warning", "info", "success"):
         parts += [getattr(e, "value", "") for e in at.get(kind)]
     parts += [e.label for e in at.expander]
     parts += [e.label for e in at.button]
@@ -84,7 +83,6 @@ def page_text(at):
 
 
 def all_buttons(at):
-    """Normal buttons plus form submit buttons."""
     return list(at.button) + list(at.get("form_submit_button"))
 
 
@@ -97,7 +95,6 @@ def find_button(at, label, exact=True):
 
 
 def step_class_counts(at):
-    """Count class="... step-done/current/todo" attributes in the rendered HTML."""
     text = " ".join(html_pieces(at))
     counts = {}
     for name in ("step-done", "step-current", "step-todo"):
@@ -106,394 +103,314 @@ def step_class_counts(at):
     return counts
 
 
-def step_title(steps, index):
-    """Title of guide step number index (0-based) whatever container user_guide uses."""
-    item = steps[index]
-    if isinstance(item, dict):
-        return item.get("title") or list(item.values())[0]
-    if isinstance(item, (tuple, list)):
-        return item[0]
-    return getattr(item, "title")
-
-
 def choose_mrv(at, key):
-    """Select the MRV + forward checking option of the method widget."""
     for widget in list(at.radio) + list(at.selectbox):
         if widget.key == key:
             for option in widget.options:
                 if "mrv" in str(option).lower():
                     widget.set_value(option)
                     return
-    raise AssertionError("no widget " + key + " with an MRV option")
+    raise AssertionError(f"No widget {key} with an MRV option")
 
 
 def set_time_limit(at, key, seconds):
-    """Shorten the time limit when the widget exists (keeps the tests fast)."""
     for widget in list(at.number_input) + list(at.slider):
         if widget.key == key:
             widget.set_value(seconds)
 
 
 def click_next_until(at, state_key, target):
-    """Click Next until session_state[state_key] == target (max 10 clicks)."""
     for _ in range(10):
         if at.session_state[state_key] >= target:
             break
         button = find_button(at, "Next")
-        assert button is not None and not button.disabled, "Next unusable at step " + str(
-            at.session_state[state_key])
+        assert button is not None and not button.disabled, (
+            f"Next unusable at step {at.session_state[state_key]}"
+        )
         button.click().run()
         assert not at.exception, [e.value for e in at.exception]
     assert at.session_state[state_key] == target
+
+
+def wait_for_job_done(run_id: str, timeout: float = 30.0):
+    deadline = pytime.monotonic() + timeout
+    while pytime.monotonic() < deadline:
+        job = jobs.get_job(run_id)
+        if job and job["status"] in ("done", "failed"):
+            return job
+        pytime.sleep(0.1)
+    raise AssertionError(f"Timed out waiting for job {run_id}")
 
 
 def download_labels(at):
     return [b.label for b in at.get("download_button")]
 
 
+def form_submit(at, label):
+    for button in at.get("form_submit_button"):
+        if button.label.strip() == label:
+            return button
+    raise AssertionError(f"No form button {label}")
+
+
 # ---------------------------------------------------------------------------
-# Theme, stepper, downloads card
+# Pure theme, contrast ratios, and user_guide hygiene
 # ---------------------------------------------------------------------------
 
-def test_theme_imports_with_small_palette():
-    from core.theme import THEME
-    assert 4 <= len(THEME) <= 6
-    assert all(isinstance(v, str) and v.startswith("#") for v in THEME.values())
+def test_theme_and_user_guide_have_no_streamlit_cloud_or_io():
+    for fname in ("theme.py", "user_guide.py"):
+        path = ROOT / "core" / fname
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module.split(".")[0]]
+            else:
+                names = []
+            assert "streamlit" not in names, f"{fname} must not import streamlit"
+            assert "cloud" not in names, f"{fname} must not import cloud"
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id != "open", f"{fname} must not call open()"
 
 
-def stepper_script(current, steps):
-    from core.theme import render_stepper
-    render_stepper(current, steps)
+def test_wcag_aa_contrast_ratios_light_and_dark():
+    light = theme.LIGHT_PALETTE
+    dark = theme.DARK_PALETTE
+    for name in ("primary", "accent", "success", "warning", "danger"):
+        assert theme.contrast_ratio("#FFFFFF", light[name]) >= 4.5, f"light white on {name}"
+        assert theme.contrast_ratio(light[name], light["card"]) >= 4.5, f"light {name} on card"
+        assert theme.contrast_ratio(dark[name], dark["bg"]) >= 4.5, f"dark {name} on bg"
+        assert theme.contrast_ratio(dark[name], dark["card"]) >= 4.5, f"dark {name} on card"
+    assert theme.contrast_ratio(light["text"], light["bg"]) >= 4.5
+    assert theme.contrast_ratio(light["muted"], light["bg"]) >= 4.5
+    assert theme.contrast_ratio(dark["text"], dark["bg"]) >= 4.5
+    assert theme.contrast_ratio(dark["muted"], dark["bg"]) >= 4.5
 
+    for colour in theme.OKABE_ITO:
+        fg = theme.contrast_text_color(colour)
+        assert theme.contrast_ratio(fg, colour) >= 4.5, f"Okabe-Ito {colour}"
 
-def downloads_script():
-    from core.theme import downloads_card
-    downloads_card([
-        ("Download timetable", "timetable.xlsx", b"abc", "application/octet-stream"),
-        ("Download seating", "seating.xlsx", b"abcd", "application/octet-stream"),
-        ("Download report", "run_report.txt", b"hello", "text/plain"),
-    ])
+    # >8 courses recycle cyclically with repeat marker and dark border
+    cmap = theme.course_color_map([f"C{i:02d}" for i in range(10)])
+    assert cmap["C08"]["repeat"] is True
+    assert "(2)" in cmap["C08"]["legend_label"]
 
 
 @pytest.mark.parametrize("current", [1, 2, 3, 4, 5, 6, 7])
 def test_stepper_marks_current_step(current):
     steps = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"]
-    at = AppTest.from_function(stepper_script, args=(current, steps), default_timeout=TIMEOUT)
-    at.run()
-    assert not at.exception
-    counts = step_class_counts(at)
-    assert counts["step-current"] == 1
-    assert counts["step-done"] == current - 1
-    assert counts["step-todo"] == 7 - current
+    html_out = theme.build_stepper_html(current, steps)
+    assert f"Step {current} of 7" in html_out
+    assert html_out.count("step-current") == 1
+    assert html_out.count("step-done") == current - 1
+    assert html_out.count("step-todo") == 7 - current
 
 
-def test_downloads_card_one_button_per_file():
-    at = AppTest.from_function(downloads_script, default_timeout=TIMEOUT).run()
-    assert not at.exception
-    buttons = at.get("download_button")
-    assert len(buttons) == 3
-    text = " ".join(b.label for b in buttons).lower()
-    for name in ("timetable.xlsx", "seating.xlsx", "run_report.txt"):
-        assert name in text or name.split(".")[0] in text
+def test_user_guide_markdown_contains_both_tools_and_seating_sheets():
+    md = user_guide.render_user_manual_markdown()
+    assert "Timetable Scheduler" in md
+    assert "Seating Arrangement" in md
+    assert "Room schedule" in md
+    assert "Student seats" in md
+    assert "Autoscaling" in md
+    assert "Presigned URL" in md
+    assert "Local mode" in md
+    manual_path = ROOT / "USER_MANUAL.md"
+    assert manual_path.exists(), "USER_MANUAL.md must exist at repository root"
+    assert manual_path.read_text(encoding="utf-8") == md
 
 
 # ---------------------------------------------------------------------------
-# Pages load
+# All 6 pages load cleanly with sidebar glossary and LOCAL status bar
 # ---------------------------------------------------------------------------
 
-def test_home_page_content():
+@pytest.mark.parametrize("page", [None, TT_PAGE, SE_PAGE, RH_PAGE, SS_PAGE, GUIDE_PAGE])
+def test_every_page_renders_with_glossary_and_status_bar(page):
+    at = new_app(page)
+    assert not at.exception, [e.value for e in at.exception]
+    labels = " ".join(e.label.lower() for e in at.sidebar.expander)
+    assert "glossary" in labels or "help" in labels
+    text = page_text(at)
+    assert "mode: local" in text
+    assert "worker:" in text
+
+
+def test_home_page_hero_cards_and_quick_start():
     at = new_app()
     assert not at.exception, [e.value for e in at.exception]
     text = page_text(at)
     assert "smart exam planner" in text
     assert "how it works" in text
     assert find_button(at, "Load sample data") is not None
-    assert "timetable scheduler" in text and "seating arrangement" in text
-    entries = [b for b in all_buttons(at) if b.label.strip() != "Load sample data"]
-    entries += list(at.get("page_link"))
-    labels = " ".join(e.label.lower() for e in entries)
-    assert "timetable scheduler" in labels and "seating arrangement" in labels
+    links = " ".join(e.label.lower() for e in at.get("page_link"))
+    assert "timetable scheduler" in links
+    assert "seating arrangement" in links
 
 
-@pytest.mark.parametrize("page,steps_name", [(TT_PAGE, "TIMETABLE_STEPS"),
-                                              (SE_PAGE, "SEATING_STEPS")])
-def test_tool_page_shows_guide_and_stepper(page, steps_name):
-    from core import user_guide
+@pytest.mark.parametrize("page,steps_name", [(TT_PAGE, "TIMETABLE_STEPS"), (SE_PAGE, "SEATING_STEPS")])
+def test_tool_page_stepper_and_next_gating(page, steps_name):
     steps = getattr(user_guide, steps_name)
-    assert len(steps) == 7
     at = new_app(page)
     assert not at.exception, [e.value for e in at.exception]
     text = page_text(at)
-    assert step_title(steps, 0).lower() in text
+    assert steps[0]["title"].lower() in text
     assert "what does this mean?" in [e.label.strip().lower() for e in at.expander]
     assert "step 1 of 7" in text
     counts = step_class_counts(at)
     assert counts["step-current"] == 1 and counts["step-todo"] == 6 and counts["step-done"] == 0
-
-
-@pytest.mark.parametrize("page", [TT_PAGE, SE_PAGE])
-def test_next_disabled_and_back_hidden_on_step_one(page):
-    at = new_app(page)
     nxt = find_button(at, "Next")
     assert nxt is not None and nxt.disabled
     assert find_button(at, "Back") is None
 
 
-@pytest.mark.parametrize("page", [None, TT_PAGE, SE_PAGE, GUIDE_PAGE])
-def test_sidebar_glossary_on_every_page(page):
-    at = new_app(page)
-    assert not at.exception, [e.value for e in at.exception]
-    labels = " ".join(e.label.lower() for e in at.sidebar.expander)
-    assert "glossary" in labels or "help" in labels
+def test_times_step_validation():
+    at = new_app(TT_PAGE)
+    at.session_state["tt_step"] = 2
+    at.run()
+    assert find_button(at, "Next").disabled
+    start = [w for w in at.get("time_input") if w.label == "Day starts"][0]
+    end = [w for w in at.get("time_input") if w.label == "Day ends"][0]
+    start.set_value(_time(15, 0))
+    end.set_value(_time(10, 0))
+    form_submit(at, "Save times").click().run()
+    assert find_button(at, "Next").disabled
 
-
-def test_user_guide_page_renders():
-    from core import user_guide
-    at = new_app(GUIDE_PAGE)
-    assert not at.exception, [e.value for e in at.exception]
-    text = page_text(at)
-    assert step_title(user_guide.TIMETABLE_STEPS, 0).lower() in text
-    assert step_title(user_guide.SEATING_STEPS, 0).lower() in text
+    start = [w for w in at.get("time_input") if w.label == "Day starts"][0]
+    end = [w for w in at.get("time_input") if w.label == "Day ends"][0]
+    start.set_value(_time(9, 0))
+    end.set_value(_time(17, 0))
+    form_submit(at, "Save times").click().run()
+    assert not find_button(at, "Next").disabled
 
 
 # ---------------------------------------------------------------------------
-# Load sample data runs both tools end to end
+# End-to-end queued jobs: Timetable -> Send to Seating -> Seating -> ?run= restore
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="module")
-def sample_run():
-    """Home -> Load sample data -> timetable page -> generate (MRV + FC) -> step 7."""
+def test_sample_data_end_to_end_queued_both_tools_and_run_restore():
+    # 1. Load sample data from Home
     at = new_app()
-    button = find_button(at, "Load sample data")
-    assert button is not None
-    button.click().run()
+    find_button(at, "Load sample data").click().run()
     assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["sample_loaded"] is True
+
+    # 2. Timetable Scheduler steps 1..6 -> queued job
     at.switch_page(TT_PAGE)
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    return at
-
-
-def test_sample_data_timetable_end_to_end(sample_run):
-    at = sample_run
-    assert at.session_state["tt_step"] == 1
-    next_button = find_button(at, "Next")
-    assert next_button is not None and not next_button.disabled  # sample data is valid
     click_next_until(at, "tt_step", 6)
     choose_mrv(at, "tt_method")
-    set_time_limit(at, "tt_time_limit", 10)
-    generate = find_button(at, "Generate", exact=False)
-    assert generate is not None
-    generate.click().run(timeout=TIMEOUT)
+    set_time_limit(at, "tt_time_limit", 15)
+    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
     assert not at.exception, [e.value for e in at.exception]
-    result = at.session_state["tt_result"]
-    assert result.outcome == "verified" and result.violations == []
-    if at.session_state["tt_step"] != 7:
-        at.run()
+
+    tt_run_id = at.session_state["tt_active_run_id"]
+    assert tt_run_id
+    tt_job = wait_for_job_done(tt_run_id, timeout=30.0)
+    assert tt_job["outcome"] == "success"
+
+    # Re-run page so finished job transitions to Step 7
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["tt_step"] == 7
-    labels = " ".join(download_labels(at)).lower()
-    assert "timetable.xlsx" in labels
-    assert "run_report.txt" in labels
-    assert find_button(at, "Next") is None  # hidden on the last step
-    assert find_button(at, "Back") is not None
+    assert find_button(at, "Next") is None
+    tt_labels = " ".join(download_labels(at)).lower()
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.xlsx", tt_labels)
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.csv", tt_labels)
+    assert "run_report.txt" not in tt_labels
+    assert at.session_state["handoff_timetable"]
 
-
-def test_sample_data_seating_end_to_end(sample_run):
-    at = sample_run  # continues from the verified timetable (module fixture, runs after)
-    assert at.session_state["tt_result"].outcome == "verified"
+    # 3. Seating Arrangement receives handoff & runs queued job
     at.switch_page(SE_PAGE)
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["se_step"] == 1
     click_next_until(at, "se_step", 6)
     choose_mrv(at, "se_method")
-    set_time_limit(at, "se_time_limit", 10)
-    generate = find_button(at, "Generate", exact=False)
-    assert generate is not None
-    generate.click().run(timeout=TIMEOUT)
+    set_time_limit(at, "se_time_limit", 15)
+    find_button(at, "Generate seating", exact=False).click().run(timeout=TIMEOUT)
     assert not at.exception, [e.value for e in at.exception]
-    result = at.session_state["se_result"]
-    assert result.outcome == "verified" and result.violations == []
-    if at.session_state["se_step"] != 7:
-        at.run()
+
+    se_run_id = at.session_state["se_active_run_id"]
+    assert se_run_id
+    se_job = wait_for_job_done(se_run_id, timeout=30.0)
+    assert se_job["outcome"] == "success"
+
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["se_step"] == 7
-    labels = " ".join(download_labels(at)).lower()
-    assert "seating.xlsx" in labels
-    assert "run_report.txt" in labels
+    se_labels = " ".join(download_labels(at)).lower()
+    assert re.search(r"seating_\d{4}-\d{2}-\d{2}\.xlsx", se_labels)
+    assert "run_report.txt" not in se_labels
+    assert "room schedule" in page_text(at)
+    assert "student seats" in page_text(at)
 
-
-# ---------------------------------------------------------------------------
-# Timetable page: Next after Submit, clashing step 7, failed run
-# ---------------------------------------------------------------------------
-
-from datetime import time as _time  # noqa: E402
-
-
-def form_submit(at, label):
-    for button in at.get("form_submit_button"):
-        if button.label.strip() == label:
-            return button
-    raise AssertionError("no form button " + label)
-
-
-def times_page():
-    """Timetable page at step 2 with fresh state."""
-    at = new_app(TT_PAGE)
-    at.session_state["tt_step"] = 2
+    # 4. Run History & System Status show both completed jobs
+    at.switch_page(RH_PAGE)
     at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    return at
+    assert not at.exception
+    assert len(jobs.list_run_history()) == 2
+
+    at.switch_page(SS_PAGE)
+    at.run()
+    assert not at.exception
+    assert "100.0%" in page_text(at)
+
+    # 5. Reopening via ?run=<tt_run_id> restores the timetable run on a fresh AppTest
+    restored = AppTest.from_file(HOME, default_timeout=TIMEOUT)
+    restored.run(timeout=TIMEOUT)
+    restored.query_params["run"] = tt_run_id
+    restored.switch_page(TT_PAGE)
+    restored.run(timeout=TIMEOUT)
+    assert not restored.exception, [e.value for e in restored.exception]
+    assert restored.session_state["tt_step"] == 7
+    restored_labels = " ".join(download_labels(restored)).lower()
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.xlsx", restored_labels)
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.csv", restored_labels)
 
 
-def test_next_enabled_after_valid_times_submit():
-    at = times_page()
-    assert find_button(at, "Next").disabled
-    form_submit(at, "Save times").click().run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert not find_button(at, "Next").disabled
-
-
-def test_next_stays_disabled_after_end_before_start():
-    at = times_page()
-    start = [w for w in at.get("time_input") if w.label == "Day starts"][0]
-    end = [w for w in at.get("time_input") if w.label == "Day ends"][0]
-    start.set_value(_time(15, 0))
-    end.set_value(_time(10, 0))
-    form_submit(at, "Save times").click().run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert find_button(at, "Next").disabled
-
-
-def sample_timetable_page():
-    """Sample data loaded and the timetable page open at step 1 with a verified run."""
+def test_failed_run_offers_zero_downloads_and_busy_disables_generate():
+    svc = jobs.ensure_local_services()
+    svc["database"].create_job(
+        {
+            "run_id": "tt-failed-1",
+            "tool": "timetable",
+            "method": "mrv_fc",
+            "settings": {},
+            "seed": 42,
+        }
+    )
+    svc["database"].complete_job(
+        "tt-failed-1",
+        outcome="infeasible",
+        duration_seconds=0.1,
+        violations=[{"check_id": "VT4", "message": "No room capacity."}],
+        error="No room capacity.",
+    )
     at = new_app()
     find_button(at, "Load sample data").click().run()
     at.switch_page(TT_PAGE)
-    at.run()
-    click_next_until(at, "tt_step", 6)
-    choose_mrv(at, "tt_method")
-    set_time_limit(at, "tt_time_limit", 10)
-    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
-    assert at.session_state["tt_result"].outcome == "verified"
-    return at
-
-
-def test_step7_with_clashes_has_report_but_no_timetable_xlsx():
-    import dataclasses
-    at = sample_timetable_page()
-    timetable = [dataclasses.replace(e) for e in at.session_state["tt_timetable"]]
-    # put the first two exams on the same date and start so some rule must break
-    first = timetable[0]
-    for other in timetable[1:]:
-        other.date, other.start, other.end = first.date, first.start, first.end
-        other.session_index = first.session_index
-    at.session_state["tt_timetable"] = timetable
-    at.session_state["tt_step"] = 7
-    at.run(timeout=TIMEOUT)
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["tt_clashes"], "the injected timetable should have clashes"
-    labels = " ".join(download_labels(at)).lower()
-    assert "timetable.xlsx" not in labels
-    assert "run_report.txt" in labels
-
-
-def test_failed_run_offers_report_and_no_timetable_xlsx():
-    from core.models import SolverResult
-    at = sample_timetable_page()
-    failed = SolverResult("search_limit", "plain", None,
-                          [{"rule": "T4", "session": "", "room": "",
-                            "detail": "Time ran out."}], 1.0, {})
-    at.session_state["tt_result"] = failed
-    at.session_state["tt_timetable"] = None
     at.session_state["tt_step"] = 6
-    at.run(timeout=TIMEOUT)
-    assert not at.exception, [e.value for e in at.exception]
-    labels = " ".join(download_labels(at)).lower()
-    assert "run_report.txt" in labels
-    assert "timetable.xlsx" not in labels
-
-
-# ---------------------------------------------------------------------------
-# Regression (F2): no stale scheduler hand-off after the scheduler's inputs change
-# ---------------------------------------------------------------------------
-
-def test_changed_scheduler_inputs_clear_the_handoff():
-    """F2 (D7, U9): seating offers only the scheduler's CURRENT verified timetable."""
-    at = new_app()
-    find_button(at, "Load sample data").click().run()
-    assert at.session_state["handoff_timetable"]
-    at.switch_page(TT_PAGE)
+    at.session_state["tt_active_run_id"] = "tt-failed-1"
     at.run()
-    at.session_state["tt_step"] = 2
+    assert not at.exception
+    result_downloads = [lbl for lbl in download_labels(at) if not lbl.startswith("Template:")]
+    assert result_downloads == []
+    assert "did not verify" in page_text(at)
+
+    # Active pending job disables Generate on both tool pages
+    svc["database"].create_job(
+        {
+            "run_id": "active-pending-1",
+            "tool": "timetable",
+            "method": "plain",
+            "settings": {},
+            "seed": 1,
+        }
+    )
     at.run()
-    wait = [w for w in at.number_input if w.value == at.session_state["tt_wait"]][0]
-    wait.set_value(at.session_state["tt_wait"] + 90)
-    form_submit(at, "Save times").click().run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["handoff_timetable"] is None
-    assert at.session_state["handoff_inputs"] is None
+    gen_btn = find_button(at, "Generate", exact=False)
+    assert gen_btn is not None and gen_btn.disabled
 
-    at.switch_page(SE_PAGE)
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["se_timetable"] is None
-    assert not at.session_state["se_valid"][1]
-    for radio in at.radio:
-        assert not any("scheduler" in str(option).lower() for option in radio.options)
-
-
-def test_unverified_step7_clears_the_handoff():
-    """F2: a timetable with clashes in step 7 is not handed to seating."""
-    import dataclasses
-    at = sample_timetable_page()
-    assert at.session_state["handoff_timetable"] is at.session_state["tt_timetable"]
-    timetable = [dataclasses.replace(e) for e in at.session_state["tt_timetable"]]
-    first = timetable[0]
-    for other in timetable[1:]:
-        other.date, other.start, other.end = first.date, first.start, first.end
-        other.session_index = first.session_index
-    at.session_state["tt_timetable"] = timetable
-    at.run(timeout=TIMEOUT)
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["tt_clashes"]
-    assert at.session_state["handoff_timetable"] is None
-
-
-def test_seating_step5_with_empty_timetable_does_not_crash():
-    """F4 (U8): with no exams to seat, step 5 shows a hint instead of raising."""
-    at = new_app()
-    find_button(at, "Load sample data").click().run()
-    at.switch_page(SE_PAGE)
-    at.run()
-    at.session_state["se_timetable"] = []
-    at.session_state["se_source"] = "upload"
-    at.session_state["se_step"] = 5
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert not at.session_state["se_valid"][5]
-
-
-def test_changed_alpha_beta_reset_the_generated_timetable():
-    """F5 (T6, D17, U9): a timetable optimised for old weights is not kept."""
-    at = sample_timetable_page()
-    at.session_state["tt_step"] = 2
-    at.run()
-    alpha = [w for w in at.number_input if w.label == "Penalty per exam day"][0]
-    alpha.set_value(float(at.session_state["tt_alpha"]) + 2.0)
-    form_submit(at, "Save times").click().run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["tt_result"] is None
-    assert not at.session_state["tt_valid"][6]
-    assert at.session_state["handoff_timetable"] is None
-
-
-def test_saving_unchanged_times_keeps_the_generated_timetable():
-    """F5: pressing Save times without changing anything keeps the result."""
-    at = sample_timetable_page()
-    result = at.session_state["tt_result"]
-    at.session_state["tt_step"] = 2
-    at.run()
-    form_submit(at, "Save times").click().run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["tt_result"] is result

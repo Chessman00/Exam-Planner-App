@@ -32,12 +32,13 @@ or the verifier rejects it, the outcome is "search_limit" and no plan is release
 import random
 import time as clock
 
-from core.models import (OUTCOME_SEARCH_LIMIT, OUTCOME_VERIFIED, SolverResult,
-                         timetable_to_dicts, to_raw_inputs)
+from core.models import (OUTCOME_PROVEN_INFEASIBLE, OUTCOME_SEARCH_LIMIT, OUTCOME_VERIFIED,
+                         SolverResult, TimetableEntry, timetable_to_dicts, to_raw_inputs)
 from core.scheduler_backtracking import (added_cost, build_context, build_entries,
-                                         has_flagged, impossible_before_search,
-                                         new_assignment, place, reason,
+                                         check_sessions_seatable, has_flagged,
+                                         impossible_before_search, new_assignment, place, reason,
                                          student_is_affected, unplace)
+from core.sessions import exam_end, session_start
 from core.verifier import verify_timetable
 
 # GA settings fixed by the spec (ALGORITHMS).
@@ -71,6 +72,9 @@ def build_ga_context(inputs, settings):
       courses_of_student  list of lists of course positions (one list per student)
     """
     ctx = build_context(inputs, settings)
+    ctx["inputs"] = inputs
+    ctx["settings"] = settings
+    ctx["seating_cache"] = {}
     position = {code: k for k, code in enumerate(ctx["courses"])}
     by_student = {}
     for code in ctx["courses"]:
@@ -157,6 +161,33 @@ def evaluate(genes, ctx):
                     bad.add(k)
         if student_is_affected(by_day):        # T6/D2: same day or adjacent dates
             affected += 1
+    if hard == 0 and ctx.get("inputs") is not None:
+        by_slot = {}
+        for k, slot in enumerate(genes):
+            by_slot.setdefault(slot, []).append(k)
+        durations = ctx["duration"]
+        for (day, idx), course_indices in by_slot.items():
+            if len(course_indices) <= 1 and not ctx["inputs"].blocked:
+                continue
+            start = session_start(ctx["settings"], ctx["inputs"].courses, idx)
+            sess_entries = [
+                TimetableEntry(
+                    course_code=ctx["courses"][k],
+                    date=day,
+                    session_index=idx,
+                    start=start,
+                    end=exam_end(start, durations[ctx["courses"][k]]),
+                    student_count=ctx["size"][ctx["courses"][k]],
+                )
+                for k in course_indices
+            ]
+            ok, outcome, _ = check_sessions_seatable(
+                sess_entries, ctx["inputs"], ctx["settings"],
+                per_session_limit=0.5, cache=ctx.get("seating_cache"),
+            )
+            if not ok and outcome == OUTCOME_PROVEN_INFEASIBLE:
+                hard += 1
+                bad.update(course_indices)
     days_used = len(set(day for day, index in genes))
     cost = ctx["alpha"] * days_used + ctx["beta"] * affected
     return hard, cost, bad
@@ -337,7 +368,7 @@ def solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback
     deadline = started + max(0.0, float(time_limit_seconds))
     rng = random.Random(seed)                 # hard rule 4: all randomness from here
     stats = {"generations": 0, "best_violations": None, "best_cost": None,
-             "stopped_by": "time_limit"}
+             "soft_cost": None, "stopped_by": "time_limit"}
     if clock.perf_counter() >= deadline:      # time limit 0: no search at all
         return search_limit(stats, started, reason("time limit", (
             "The time limit was reached before the genetic algorithm started.")))
@@ -350,11 +381,25 @@ def solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback
         stats["stopped_by"] = "pre_check"
         return search_limit(stats, started, problem)
 
+    if not ctx["courses"]:
+        stats["soft_cost"] = 0.0
+        stats["best_cost"] = 0.0
+        return SolverResult(OUTCOME_VERIFIED, "ga", [], [], clock.perf_counter() - started, stats)
+
     best = evolve(ctx, rng, deadline, stats, progress_callback)
     if best is None or best["hard"] > 0:
         return search_limit(stats, started, no_plan_reason(best, stats))
     plan = build_entries(dict(zip(ctx["courses"], best["genes"])), inputs, settings)
-    violations = verify_timetable(to_raw_inputs(inputs, settings), timetable_to_dicts(plan))
+    stats["soft_cost"] = best["cost"]
+    violations = verify_timetable(
+        to_raw_inputs(inputs, settings), timetable_to_dicts(plan), reported_cost=best["cost"]
+    )
+    if not violations:
+        ok, _outcome, err = check_sessions_seatable(
+            plan, inputs, settings, deadline=deadline, per_session_limit=1.0
+        )
+        if not ok:
+            violations = [err]
     duration = clock.perf_counter() - started
     if violations:
         # Trust the verifier (hard rule 8): release nothing.
@@ -381,6 +426,9 @@ def evolve(ctx, rng, deadline, stats, progress_callback):
     record(stats, 0, best, progress_callback)
     stalled = 0                               # generations without a cheaper valid plan
     for generation in range(1, MAX_GENERATIONS + 1):
+        if clock.perf_counter() >= deadline:
+            stats["stopped_by"] = "time_limit"
+            return best
         next_population = elites(population)
         while len(next_population) < POPULATION_SIZE:
             if clock.perf_counter() >= deadline:

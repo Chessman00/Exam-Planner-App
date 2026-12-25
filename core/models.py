@@ -1,27 +1,31 @@
 """Plain data classes shared by the whole app.
 
-There is no logic here on purpose: every rule lives in its own module so that a
-student can point at one file per idea in the viva. The two helper functions at the
-bottom turn these objects into plain dictionaries for the verifier, because the
-verifier is not allowed to import anything from core/ (hard rule 1).
+No solver or UI logic lives here so every rule can be traced cleanly to its own
+module during a viva. Helper functions at the bottom convert dataclasses into
+plain dictionaries for core/verifier.py, which never imports from core/.
 """
 
 from dataclasses import dataclass, field
 from datetime import date, time
+from typing import Any, Optional
 
-
-# The four allowed solver outcomes (hard rule 3 and the OUTCOMES section of the spec).
+# Allowed solver outcomes (SPEC: Outcomes).
 OUTCOME_VERIFIED = "verified"
 OUTCOME_INVALID_INPUT = "invalid_input"
 OUTCOME_PROVEN_INFEASIBLE = "proven_infeasible"
 OUTCOME_SEARCH_LIMIT = "search_limit"
-ALL_OUTCOMES = (OUTCOME_VERIFIED, OUTCOME_INVALID_INPUT,
-                OUTCOME_PROVEN_INFEASIBLE, OUTCOME_SEARCH_LIMIT)
+ALL_OUTCOMES = (
+    OUTCOME_VERIFIED,
+    OUTCOME_INVALID_INPUT,
+    OUTCOME_PROVEN_INFEASIBLE,
+    OUTCOME_SEARCH_LIMIT,
+)
 
 
 @dataclass
 class Building:
     """One row of buildings.csv."""
+
     building_id: str
     name: str
     floors: int
@@ -31,7 +35,8 @@ class Building:
 
 @dataclass
 class Room:
-    """One row of rooms.csv. Rows and columns are numbered from 1 (D12)."""
+    """One row of rooms.csv. Rows and columns are 1-indexed (row 1 = front, col 1 = left)."""
+
     building_id: str
     room_id: str
     floor: int
@@ -42,6 +47,7 @@ class Room:
 @dataclass
 class BlockedSeat:
     """One row of blocked.csv: a seat that may never be used (S2)."""
+
     building_id: str
     room_id: str
     row: int
@@ -51,13 +57,15 @@ class BlockedSeat:
 @dataclass
 class Course:
     """One row of courses.csv."""
+
     course_code: str
     duration_minutes: int
 
 
 @dataclass
 class Student:
-    """One row of students.csv. roll_no is always text (hard rule 6)."""
+    """One row of students.csv. roll_no is always stored as text."""
+
     roll_no: str
     name: str
     requires_accessible_ground_floor: bool
@@ -65,32 +73,37 @@ class Student:
 
 @dataclass
 class ExamInputs:
-    """Everything read from the CSV files, after validation.
+    """Validated inputs shared by both tools.
 
-    attendance maps a course code to the list of roll numbers registered for it.
+    attendance maps each course_code to its list of registered roll numbers.
     """
-    buildings: list
-    rooms: list
-    blocked: list
-    courses: list
-    students: list
-    attendance: dict
+
+    buildings: list[Building]
+    rooms: list[Room]
+    blocked: list[BlockedSeat]
+    courses: list[Course]
+    students: list[Student]
+    attendance: dict[str, list[str]]
 
 
 @dataclass
 class TimetableSettings:
-    """The timetable inputs typed in by the user (T1, T6)."""
-    dates: list
+    """Scheduler and shared seating settings."""
+
+    dates: list[date]
     day_start: time
     day_end: time
     wait_minutes: int
     alpha: float = 1.0
     beta: float = 1.0
+    gap: int = 1
+    max_courses_per_room: int = 2
 
 
 @dataclass
 class Session:
-    """One exam session: a date and its index within the day (D1)."""
+    """One exam session: date, index (for timetable grid), start and end."""
+
     date: date
     index: int
     start: time
@@ -99,7 +112,8 @@ class Session:
 
 @dataclass
 class TimetableEntry:
-    """The single exam of one course (T3). pinned is True when the user moved it by hand."""
+    """Scheduled exam for one course (T2)."""
+
     course_code: str
     date: date
     session_index: int
@@ -111,7 +125,11 @@ class TimetableEntry:
 
 @dataclass
 class SeatAssignment:
-    """One student in one seat for one exam."""
+    """One student assigned to one physical seat in a session.
+
+    `start` is the S1 session start time (the earliest exam start in that session).
+    """
+
     date: date
     start: time
     course_code: str
@@ -125,34 +143,26 @@ class SeatAssignment:
 
 @dataclass
 class SolverResult:
-    """What every solver returns (hard rule 3).
+    """Result object returned by every timetable and seating solver."""
 
-    outcome    - one of ALL_OUTCOMES
-    method     - "plain", "mrv_fc" or "ga"
-    plan       - list of TimetableEntry or SeatAssignment, only when outcome is verified
-    violations - verifier violations or the reason the search failed
-    stats      - numbers for the report and benchmark (nodes, generations, cost ...)
-    """
     outcome: str
     method: str
-    plan: list = None
-    violations: list = field(default_factory=list)
+    plan: Optional[list[Any]] = None
+    violations: list[dict[str, Any]] = field(default_factory=list)
     duration_seconds: float = 0.0
-    stats: dict = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
 
 
-def format_time(value):
-    """Turn a datetime.time into "HH:MM" text."""
+def format_time(value: time) -> str:
+    """Format a datetime.time as 24-hour 'HH:MM' text."""
     return value.strftime("%H:%M")
 
 
-def to_raw_inputs(inputs, settings=None):
-    """Convert validated inputs into plain dictionaries for core/verifier.py (D23).
-
-    Inputs: ExamInputs and optional TimetableSettings.
-    Output: a dict of lists of plain dicts and plain values (no core classes).
-    """
-    raw = {
+def to_raw_inputs(
+    inputs: ExamInputs, settings: Optional[TimetableSettings] = None
+) -> dict[str, Any]:
+    """Convert validated inputs into plain dicts for core/verifier.py."""
+    raw: dict[str, Any] = {
         "buildings": [dict(vars(b)) for b in inputs.buildings],
         "rooms": [dict(vars(r)) for r in inputs.rooms],
         "blocked": [dict(vars(s)) for s in inputs.blocked],
@@ -167,36 +177,40 @@ def to_raw_inputs(inputs, settings=None):
             "day_start": format_time(settings.day_start),
             "day_end": format_time(settings.day_end),
             "wait_minutes": int(settings.wait_minutes),
+            "alpha": float(settings.alpha),
+            "beta": float(settings.beta),
+            "gap": int(settings.gap),
+            "max_courses_per_room": int(settings.max_courses_per_room),
         }
     return raw
 
 
-def timetable_to_dicts(timetable):
-    """Convert TimetableEntry objects into plain dicts for the verifier."""
-    rows = []
-    for entry in timetable:
-        rows.append({
+def timetable_to_dicts(timetable: list[TimetableEntry]) -> list[dict[str, str]]:
+    """Convert TimetableEntry objects into plain dicts for core/verifier.py."""
+    return [
+        {
             "course_code": entry.course_code,
             "date": entry.date.isoformat(),
             "start": format_time(entry.start),
             "end": format_time(entry.end),
-        })
-    return rows
+        }
+        for entry in timetable
+    ]
 
 
-def seating_to_dicts(seating):
-    """Convert SeatAssignment objects into plain dicts for the verifier."""
-    rows = []
-    for seat in seating:
-        rows.append({
+def seating_to_dicts(seating: list[SeatAssignment]) -> list[dict[str, Any]]:
+    """Convert SeatAssignment objects into plain dicts for core/verifier.py."""
+    return [
+        {
             "date": seat.date.isoformat(),
             "start": format_time(seat.start),
             "course_code": seat.course_code,
             "building_id": seat.building_id,
             "room_id": seat.room_id,
-            "row": seat.row,
-            "column": seat.column,
-            "roll_no": seat.roll_no,
-            "name": seat.name,
-        })
-    return rows
+            "row": int(seat.row),
+            "column": int(seat.column),
+            "roll_no": str(seat.roll_no),
+            "name": str(seat.name),
+        }
+        for seat in seating
+    ]

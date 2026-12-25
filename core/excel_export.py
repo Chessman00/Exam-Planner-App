@@ -4,6 +4,7 @@ Builds timetable.xlsx, seating.xlsx and run_report.txt as bytes / text so the UI
 offer them as downloads. No streamlit here. Accessibility information is never written.
 """
 
+import csv
 import io
 from collections import defaultdict
 
@@ -13,6 +14,8 @@ from openpyxl.styles import Font
 from core.models import format_time
 
 BOLD = Font(bold=True)
+FORMULA_PREFIXES = ("=", "+", "-", "@")
+MAX_COL_WIDTH = 36
 METHOD_NAMES = {
     "plain": "Plain backtracking",
     "mrv_fc": "Backtracking with MRV + forward checking",
@@ -44,20 +47,39 @@ def _to_bytes(workbook):
     return buffer.getvalue()
 
 
+def _set_cell_value(cell, value):
+    """Assign value safely; force explicit string type on formula-prefixed text."""
+    if isinstance(value, str):
+        cell.value = value
+        cell.data_type = "s"
+        if value.startswith(FORMULA_PREFIXES):
+            cell.number_format = "@"
+    else:
+        cell.value = value
+
+
+def _append_safe_row(sheet, values, bold=False):
+    """Append a row using _set_cell_value so leading =/+/-/@ never become formulas."""
+    row_idx = sheet.max_row + 1 if not (sheet.max_row == 1 and sheet.cell(1, 1).value is None and sheet.max_column == 1) else 1
+    for col_idx, value in enumerate(values, start=1):
+        cell = sheet.cell(row=row_idx, column=col_idx)
+        _set_cell_value(cell, value)
+        if bold:
+            cell.font = BOLD
+
+
 def _style_sheet(sheet, header, widths):
-    """Write a bold header row, freeze it and set column widths (EXCEL OUTPUT)."""
-    sheet.append(header)
-    for cell in sheet[1]:
-        cell.font = BOLD
+    """Write a bold header row, freeze it and set capped column widths."""
+    _append_safe_row(sheet, header, bold=True)
     sheet.freeze_panes = "A2"
-    for letter, width in zip("ABCDEFGH", widths):
-        sheet.column_dimensions[letter].width = width
+    for idx, width in enumerate(widths, start=1):
+        letter = chr(ord("A") + idx - 1)
+        sheet.column_dimensions[letter].width = min(width, MAX_COL_WIDTH)
 
 
 def _bold_row(sheet, text):
-    """Append a course heading row in bold."""
-    sheet.append([text])
-    sheet.cell(row=sheet.max_row, column=1).font = BOLD
+    """Append a heading row in bold as an explicit string."""
+    _append_safe_row(sheet, [str(text)], bold=True)
 
 
 def _days(timetable):
@@ -79,30 +101,65 @@ def _summary_sheet(workbook, title, lines):
     return sheet
 
 
-def timetable_xlsx(timetable, skipped):
-    """timetable.xlsx: Summary, then one sheet per day grouped by course (EXCEL OUTPUT)."""
+def timetable_xlsx(timetable, skipped=()):
+    """timetable.xlsx: one sheet per exam date (YYYY-MM-DD), rows grouped by session.
+
+    Bold heading per session ("Session 1 - 09:00-11:00"), columns Session, Start, End,
+    Course, Students. Skipped exams are not included in any exported file (SPEC: T6).
+    """
     workbook = Workbook()
     days = _days(timetable)
-    lines = [("Number of exams", len(timetable)), ("Exam days", len(days)), []]
-    lines.append(("Date", "Exams"))
-    for day in days:
-        lines.append((day.isoformat(), sum(1 for e in timetable if e.date == day)))
-    if skipped:
-        lines.append([])
-        lines.append(("Skipped exams", ", ".join(skipped)))
-    _summary_sheet(workbook, "Exam timetable", lines)
-
-    for day in days:
-        sheet = workbook.create_sheet(day.isoformat())
+    if not days:
+        sheet = workbook.active
+        sheet.title = "Empty"
         _style_sheet(sheet, ["Session", "Start", "End", "Course", "Students"],
-                     [12, 10, 10, 16, 12])
-        entries = sorted((e for e in timetable if e.date == day),
-                         key=lambda e: (e.start, e.course_code))
-        for entry in entries:
-            _bold_row(sheet, entry.course_code)
-            sheet.append([entry.session_index + 1, format_time(entry.start),
-                          format_time(entry.end), entry.course_code, entry.student_count])
+                     [14, 10, 10, 18, 12])
+        return _to_bytes(workbook)
+
+    for idx, day in enumerate(days):
+        sheet = workbook.active if idx == 0 else workbook.create_sheet()
+        sheet.title = day.isoformat()
+        _style_sheet(sheet, ["Session", "Start", "End", "Course", "Students"],
+                     [14, 10, 10, 18, 12])
+        day_entries = [e for e in timetable if e.date == day]
+        by_session = defaultdict(list)
+        for entry in day_entries:
+            by_session[(entry.session_index, entry.start)].append(entry)
+
+        ordinal = 0
+        for (sess_idx, start_time), entries in sorted(
+            by_session.items(), key=lambda item: (item[0][1], item[0][0])
+        ):
+            ordinal += 1
+            session_num = sess_idx + 1 if sess_idx >= 0 else ordinal
+            session_end = max(e.end for e in entries)
+            heading = "Session %d - %s-%s" % (
+                session_num, format_time(start_time), format_time(session_end)
+            )
+            _bold_row(sheet, heading)
+            for entry in sorted(entries, key=lambda e: e.course_code):
+                _append_safe_row(sheet, [
+                    session_num,
+                    format_time(entry.start),
+                    format_time(entry.end),
+                    str(entry.course_code),
+                    int(entry.student_count),
+                ])
     return _to_bytes(workbook)
+
+
+def timetable_csv(timetable):
+    """timetable.csv: columns course_code, date, start_time only (no student/skipped data)."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["course_code", "date", "start_time"])
+    for entry in sorted(timetable, key=lambda e: (e.date, e.start, e.course_code)):
+        writer.writerow([
+            str(entry.course_code),
+            entry.date.isoformat(),
+            format_time(entry.start),
+        ])
+    return buffer.getvalue().encode("utf-8")
 
 
 def seating_xlsx(timetable, seating):

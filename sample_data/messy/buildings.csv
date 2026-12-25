@@ -1,0 +1,3 @@
+building_id,name,floors,medical_assistance,ramp
+B1,Main Block,3,TRUE,TRUE
+B2,Science Block,3,FALSE,TRUE

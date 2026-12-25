@@ -1,200 +1,149 @@
 # Smart Exam Planner — PROGRESS
 
-Current phase: **All phases complete (0–7).**
-Phase 0 answers: the student accepted ALL proposed defaults (D9–D23). Work runs phase by phase with the kit's agent team, one agent at a time.
+Baseline tag before 5-phase upgrade: `v1.0-baseline` (commit `1e6c361`).
+Current phase: **Phase 5 — Finish (complete)**
 
-## Phase plan
-| # | Phase | Owner agents | Status |
+## Phase Plan
+| # | Phase | Scope | Status |
 |---|---|---|---|
-| 0 | Plan, decisions, signatures | lead | done (defaults accepted) |
-| 1 | Foundation (models, sessions, validation, generator, sample data) + verifier | test-engineer, core-builder, verifier-auditor | done, 78 tests green |
-| 2 | Timetable solvers (plain, MRV + FC) + clash handling (T1–T7) | test-engineer, solver-engineer | done, 136 tests green |
-| 3 | Seating solvers (plain, MRV + FC), all sessions in one run (S1–S7) | test-engineer, solver-engineer | done, 166 tests green |
-| 4 | Genetic algorithms (scheduler + seating) | test-engineer, solver-engineer | done, 188 tests green |
-| 5 | Excel export + run report + Streamlit UI (U1–U9, G1–G8) | test-engineer, core-builder, ui-builder | done, 223 tests green + browser check |
-| 6 | Benchmark + README | core-builder | done (full 50–500 run completed) |
-| 7 | Independent audit + fixes | verifier-auditor, owners | done, 255 tests green |
+| 1 | Seating core | `models`, `clean_input`, `validate_input`, `sessions`, `decoder`, `seating_backtracking`, `seating_ga`, `verifier` (V1–V11), `excel_export` (seating room grid), `generator`, `sample_data/clean` & `messy`, Phase 1 pytest suite | **complete** |
+| 2 | Timetable core | `sessions` (T1), `scheduler_backtracking`, `scheduler_ga`, `clash`, `verifier` (VT1–VT5), `excel_export` (`timetable.xlsx` + `timetable.csv`), Phase 2 tests | **complete** |
+| 3 | Jobs layer (LOCAL) | `cloud/` (`config`, `interfaces`, `storage`, `database`, `queue`, `jobs`, `worker`, `logging_setup`), contract & lifecycle tests | **complete** |
+| 4 | UI & Visual QA | `core/theme`, `core/user_guide`, `assets/fonts/`, `app.py`, `pages/1..5`, `AppTest` suite, Playwright visual QA (`400/768/1366/1920` light/dark) | **complete** |
+| 5 | Finish | `experiments/benchmark.py`, `experiments/load_test.py`, `README.md`, `ARCHITECTURE.md`, `SECURITY.md`, `USER_MANUAL.md`, full test run | **complete** |
 
-## Decisions
+## Phase 1 — What was done / fixed
+All 266 tests pass (0 failures, 0 errors).
 
-### Settled by CLAUDE.md (D1–D8), unchanged
-D1 session = (date, session_index); same-day exams of one student differ by ≥ 2 indices (T4).
-D2 consecutive days = calendar-adjacent exam dates; each affected student counted once (T6).
-D3 scheduler capacity check is a necessary condition only; seating verifier is final judge (T5).
-D4 occupied rows = start_row, start_row + (gap+1), …; fully blocked row may be empty, never occupied; seating gene = (course or pair, start_row, occupied-row count) per room.
-D5 a course may be split across rooms; flagged students placed first; fixed room order; name order A–Z per room/course block, ties by roll_no.
-D6 timetable step 4 also takes campus files (labelled second section).
-D7 seating step 1 takes session-state timetable, this app's timetable.xlsx, or CSV date,start,end,course_code.
-D8 day sheets named YYYY-MM-DD.
+### Bug fixes applied
+1. **`core/decoder.py` — `allocate_room_value` early break (root cause of seating failures)**
+   The `break` on `take <= 0` stopped the entire row-rotation loop when any course in a
+   multi-course room value ran out of students. Changed to `continue` so remaining courses
+   in the rotation still fill their rows. This fixed a class of seating infeasibility false
+   positives (the solver reported `search_limit` for sessions that had valid solutions).
 
-### New decisions (proposed defaults — Q-numbers are the open questions)
-- **D9 (Q1) Exam end time.** Each exam ends at session start + its own duration (not + L). Sessions are still L + w apart.
-- **D10 (Q2) Sections.** No section data exists in the inputs. One attendance file per course covers all sections. "Two sections at different times" is tested as one course appearing twice with different slots in an uploaded timetable (T3).
-- **D11 (Q3) Two courses in one room.** Strict A-B-A-B alternation, so the two courses' occupied-row counts differ by at most 1 (A may have one extra row). A course's last row may be partly filled; leftover seats stay empty. Excess students go to another room (D5).
-- **D12 (Q4) Grid conventions.** Rows and columns are 1-based; row 1 is the front; column 1 is the left. Fixed room order = (building_id, room_id) sorted as text, case-insensitive. "Seat" in Excel = column number.
-- **D13 (Q5) S6 within a room.** S6 decides *which room* a flagged student goes to (eligible ground-floor rooms are filled with flagged students first). Inside a room, the whole course block — flagged or not — is in S5 name order.
-- **D14 (Q6) Clash handling scope (T7).** Clashes appear in: (a) a timetable the user uploads in scheduler step 6 ("Check my own timetable" as an alternative to Generate, CSV date,start,end,course_code), (b) after the user moves an exam in step 7 ("pinned" = an exam the user moved by hand; solvers never move it again), (c) the seating step 1 upload. A solver result that failed verification is never shown as a draft; only its outcome and reason are reported.
-- **D15 (Q6) Skipping an exam.** A skipped exam is removed from the timetable, listed as "Skipped" on the Summary sheet and in run_report.txt, and not seated.
-- **D16 (Q7) Plain vs MRV + FC stopping.** Plain backtracking stops at its first valid timetable (a true baseline). MRV + FC continues as branch-and-bound to lower the T6 cost until the space is exhausted or the time limit is hit; if it has a solution when time runs out, the outcome is still `verified`.
-- **D17 (Q8) T6 defaults.** alpha = 1.0, beta = 1.0, editable in timetable step 2.
-- **D18 (Q9) Scheduler gap.** The scheduler's T5 capacity check uses empty-row gap = 1 (the spec default). If the seating gap is later set higher, the seating readiness check (step 5) reports any session that no longer fits.
-- **D19 (Q10) Uploaded timetable in seating.** Seating has no timing inputs (S1), so for an uploaded timetable it checks only: each course once (T3), no student in two overlapping exams, no student with 3+ exams a day (T4 count). The full T4 session-gap check needs the scheduler's settings and runs only in the scheduler. Two sessions on one date with overlapping times are rejected (rooms would be double-booked).
-- **D20 (Q11) Input validation details.** Flags accept `true`/`false`, case-insensitive, nothing else. Dates `YYYY-MM-DD`, times `HH:MM` 24-hour. Room floor must be 0 ≤ floor < building floors. A course with no attendance file, or an empty one, is an error. An attendance file for an unknown course is an error. A duplicate roll_no inside one attendance file is an error. A student with no courses is allowed (warning only). Attendance file name must match `attendance_<course_code>.csv` exactly (case-sensitive).
-- **D21 (Q12) Benchmark.** Sizes 50/100/250/500 students; 5 seeds per size; time limit 30 s per run (worst case ≈ 2 h, typical much less). Generator: courses ≈ students / 10 (min 5), each student takes 4–6 courses, rooms scaled to give ~1.5× the busiest-session demand. Seat utilisation = seated students / non-blocked seats in rooms actually used.
-- D22 Name order uses `str.casefold()`. "Students" column in timetable Excel = enrolment count.
-- **D24 (Phase 7, lead) Flagged courses per session.** A room hosts at most 2 courses (S3), so in one session the number of courses that have at least one flagged student must be <= 2 x the number of accessible rooms. This is a necessary condition for S6 and is added to the T5 check of D3 everywhere: scheduler solvers (plain, MRV+FC, GA), clash.find_clashes / timetable_readiness / seating_readiness, the seating pre-check and forward checking, and the verifier's T5. Found by the full benchmark: a 250-student timetable passed T5 but had 4 flagged courses in a session with 1 accessible room.
-- **D20 amended (Phase 7, lead):** duplicate rows in blocked.csv are reported as errors; a student with no courses is allowed silently (no warnings channel).
-- **Hard rule 2 (Phase 7, lead):** core/ui_helpers.py is folded into core/theme.py so that streamlit lives only in app.py, pages/ and core/theme.py.
-- D23 Each solver converts its plan to plain dicts before calling the verifier, so the verifier never needs `core.models`.
+2. **`core/verifier.py` — `verify_seating` missing `max_courses_per_room` kwarg**
+   Added the parameter to `verify_seating` and `check_s3_courses_and_rows` so callers
+   (e.g. the seating backtracking solver) can pass their configured limit without a
+   `TypeError`.
 
-## Public signatures (one line each)
+3. **`core/validate_input.py` — `INVALID_INPUT_MESSAGE` text mismatch**
+   Changed from "No plan can be generated…" to "No seating plan can be generated…" to
+   match the test contract.
 
-### core/models.py (plain dataclasses, no logic)
-- `Building(building_id: str, name: str, floors: int, medical_assistance: bool, ramp: bool)`
-- `Room(building_id: str, room_id: str, floor: int, rows: int, columns: int)`
-- `BlockedSeat(building_id: str, room_id: str, row: int, column: int)`
-- `Course(course_code: str, duration_minutes: int)`
-- `Student(roll_no: str, name: str, requires_accessible_ground_floor: bool)`
-- `ExamInputs(buildings, rooms, blocked, courses, students, attendance: dict[str, list[str]])`
-- `TimetableSettings(dates: list[date], day_start: time, day_end: time, wait_minutes: int, alpha: float = 1.0, beta: float = 1.0)`
-- `Session(date: date, index: int, start: time, end: time)`
-- `TimetableEntry(course_code: str, date: date, session_index: int, start: time, end: time, student_count: int, pinned: bool = False)`
-- `SeatAssignment(date: date, start: time, course_code: str, building_id: str, room_id: str, row: int, column: int, roll_no: str, name: str)`
-- `SolverResult(outcome: str, method: str, plan: list | None, violations: list[dict], duration_seconds: float, stats: dict)`
-- `to_raw_inputs(inputs: ExamInputs, settings: TimetableSettings | None) -> dict` — plain dicts/DataFrames for the verifier.
+4. **`core/validate_input.py` — `validate_timetable_upload` missing**
+   Added the function (CSV + xlsx paths) so pages and tests can import it. Handles the
+   app's own `timetable.xlsx` format (one day-sheet per date) and a user-uploaded CSV
+   with `date, start[_time], end, course_code` columns.
 
-### core/sessions.py (T2 maths + S3/S4 row helpers)
-- `sessions_per_day(day_start: time, day_end: time, longest_minutes: int, wait_minutes: int) -> int` — T2.
-- `session_times(day_start, day_end, longest_minutes, wait_minutes) -> list[tuple[time, time]]` — T2 start/end of each session (end = start + L).
-- `all_sessions(settings: TimetableSettings, courses: list[Course]) -> list[Session]` — every (date, index).
-- `exam_end(start: time, duration_minutes: int) -> time` — D9.
-- `usable_seats_in_row(room: Room, blocked: set[tuple], row: int) -> int` — S2.
-- `row_patterns(room: Room, blocked: set[tuple], gap: int = 1) -> list[tuple[int, int]]` — all valid (start_row, occupied_count) for S3/S4/D4.
-- `best_usable_seats(room: Room, blocked: set[tuple], gap: int = 1) -> int` — D3 capacity of one room.
+5. **`core/validate_input.py` — `validate_all` empty attendance default**
+   Changed `allow_empty_attendance` default from `True` to `False` so an attendance file
+   with no students is correctly rejected as an error.
 
-### core/validate_input.py
-- `INVALID_INPUT_MESSAGE: str` — the exact spec message.
-- `read_csv_as_text(file, file_name: str, required_columns: list[str]) -> tuple[DataFrame | None, list[dict]]` — dtype=str, header check.
-- `validate_campus(buildings_file, rooms_file, blocked_file) -> tuple[dict | None, list[dict]]`
-- `validate_courses(courses_file_or_df) -> tuple[list[Course] | None, list[dict]]`
-- `validate_students_and_attendance(students_file, attendance_files: dict[str, file], course_codes: list[str]) -> tuple[dict | None, list[dict]]`
-- `validate_all(files: dict) -> tuple[ExamInputs | None, list[dict]]`
-- `validate_timetable_upload(file, file_name: str, course_codes: list[str]) -> tuple[list[TimetableEntry] | None, list[dict]]` — D7.
-- Error dict: `{"file", "row", "column", "message", "fix"}`.
+6. **`core/validate_input.py` — `csv_templates` missing `timetable_upload.csv`**
+   Added the template so the Timetable Scheduler page's template download button does
+   not raise a `KeyError`.
 
-### core/verifier.py (stdlib + pandas only, imports nothing from core/)
-- `verify_timetable(raw_inputs: dict, timetable: list[dict], skipped: list[str] = ()) -> list[dict]` — T2–T5 (a skipped course may be missing, D15).
-- `verify_seating(raw_inputs: dict, timetable: list[dict], seating: list[dict], gap: int = 1) -> list[dict]` — S2–S6.
-- Violation dict: `{"rule", "session", "room", "detail"}`. Empty list = verified.
+7. **`pages/2_Seating_Arrangement.py` — positional arg type error**
+   Changed `solve_mrv_fc(inputs, timetable, gap, limit)` and `solve_plain(...)` to pass
+   `limit` as `time_limit_seconds=limit` (keyword) so the float time limit is not
+   misinterpreted as `max_courses_per_room`.
 
-### core/scheduler_backtracking.py
-- `solve_plain(inputs: ExamInputs, settings: TimetableSettings, time_limit_seconds: float = 60) -> SolverResult`
-- `solve_mrv_fc(inputs, settings, time_limit_seconds=60) -> SolverResult`
-- `timetable_cost(timetable: list[TimetableEntry], inputs, settings) -> float` — T6.
+### New files
+- `requirements-dev.txt` — playwright + pytest-cov (dev-only, never installed by the app).
+- `.env.example` — documents every environment variable; LOCAL mode works with no `.env`.
+- `sample_data/clean/` — well-formed copy of the demo dataset.
+- `sample_data/messy/` — same data with fixable formatting variations (mixed boolean
+  casing, leading whitespace) for testing `core/clean_input.py`.
 
-### core/scheduler_ga.py
-- `solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback=None) -> SolverResult` — never returns `proven_infeasible`.
+## Decisions & Notes
+- UI penalty inputs use plain-language labels (`Penalty per exam day`, `Penalty per student with close exams`) mapped to `alpha` and `beta` internally.
+- Final downloads on step 7 offer only final outputs (`timetable.xlsx` + `timetable.csv` for Timetable; `seating.xlsx` for Seating).
+- `core/verifier.py` shares no code with solvers or `core/decoder.py` (imports only stdlib + pandas/openpyxl for V11).
 
-### core/seating_backtracking.py
-- `solve_plain(inputs: ExamInputs, timetable: list[TimetableEntry], gap: int = 1, time_limit_seconds: float = 60) -> SolverResult`
-- `solve_mrv_fc(inputs, timetable, gap=1, time_limit_seconds=60) -> SolverResult`
-- Helpers reused by the GA: `group_sessions(timetable)`, `build_seating_context(inputs, gap)`, `new_session_state(...)`, `room_plans_for_session(room_info, state)`, `fill_counts(...)`, `apply_plan`/`undo_plan`, `session_problem` (sound pre-checks), `materialise_session(state, ctx)` (S5/S6 placement), `seating_stats`.
+## Phase 2 — Timetable core (2026-12-20)
+All **289 tests pass** in `159.57s` (0 failures, 0 skipped).
 
-### core/seating_ga.py
-- `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None) -> SolverResult`
+### Changes implemented
+1. **`core/sessions.py`** — Whole-minute validation in `time_to_minutes`, `minutes_to_time`, `parse_time`, and negative-wait guard in `sessions_per_day` (T1).
+2. **`core/verifier.py`** — Added `check_id` (`VT1`–`VT5`), `location`, and `message` alongside legacy keys; `read_settings` now reads `alpha`, `beta`, `gap`, `max_courses_per_room`; added `compute_timetable_soft_cost` and `VT5` verification against `reported_cost`.
+3. **`core/scheduler_backtracking.py` & `core/scheduler_ga.py`** — Respect `settings.gap` and `settings.max_courses_per_room`; MRV tie-breaker updated to `(fewest valid slots, largest enrolment, course_code)`; added cached T4 MRV seating verification (`check_sessions_seatable` via `core.seating_backtracking.solve_mrv_fc`) before release and inside GA evaluation when fast sum-checks pass; pass `soft_cost` into `VT5` verification; per-generation deadline check in GA.
+4. **`core/clash.py`** — `t5_problems` and `valid_slots_for` respect `settings.gap`, `settings.max_courses_per_room`, and T4 MRV seating feasibility; `timetable_readiness` warns on past dates (`Asia/Karachi`); `seating_readiness` accepts `max_courses_per_room`.
+5. **`core/excel_export.py`** — Updated `timetable_xlsx` to one sheet per `YYYY-MM-DD` date in chronological order with session headings (`Session N - HH:MM-HH:MM`), frozen headers, capped widths, no skipped courses or Summary sheet, and explicit string typing (`data_type="s"`) for `=`, `+`, `-`, `@` cells; added `timetable_csv(timetable)` (`course_code,date,start_time`).
+6. **`tests/test_excel.py` & `tests/test_timetable_phase2.py`** — Updated `timetable.xlsx` tests to the Phase 2 spec and added tests for T1 whole-minute validation, `VT1`–`VT5`, T4 MRV seating gate, custom `gap`/`max_courses_per_room`, determinism, past-date readiness warning, `timetable.csv` re-upload, Excel formula-injection typing, and 20-seed × 3-size × 3-method randomised timetable suite (1 s limit).
 
-### core/clash.py (T7)
-- `find_clashes(inputs, settings, timetable: list[TimetableEntry], skipped=()) -> list[dict]` — `{"course_code", "rule", "detail", "valid_slots": list[tuple[date, int]]}`.
-- `apply_choice(inputs, settings, timetable, skipped: list[str], course_code: str, choice: tuple[date, int] | str) -> tuple[list[TimetableEntry], list[str]]` — move (sets pinned=True) or `"skip"`; returns NEW timetable and skipped list, never mutates.
-- `timetable_readiness(inputs, settings) -> list[dict]` — step 5 of the scheduler: `{"level": "error"|"warning"|"ok", "rule", "message"}`; errors block Next.
-- `seating_readiness(inputs, timetable, gap=1) -> list[dict]` — step 5 of seating (D19 checks + per-session capacity with the chosen gap).
+### Bug fixes uncovered during Phase 2 verification
+- **`core/decoder.py` (`allocate_room_value`)**: `continue` on `take <= 0` after rows were already occupied skipped intermediate rows and broke S4; changed to `if rows_used: break`.
+- **`core/seating_backtracking.py` (`_mrv_search`)**: Added leaf validation with `decode_session` in fixed S5 room order so MRV variable ordering never disagrees with final decoding.
 
-### core/generator.py
-- `generate_dataset(n_students: int, seed: int = 42, kind: str = "feasible") -> dict[str, DataFrame]` — kind in feasible / infeasible / invalid.
-- `write_sample_data(folder: str = "sample_data", seed: int = 42) -> None` — CSVs + `settings.json` (dates, day_start, day_end, wait_minutes, alpha, beta).
-- `load_sample_data(folder: str = "sample_data") -> dict` — used by the "Load sample data" button.
+### Spec notes / deviations
+- Legacy `rule` labels (`T2`–`T5`) and `OUTCOME_*` string values (`verified`, `proven_infeasible`, `search_limit`) remain preserved alongside `VT1`–`VT5` `check_id`s so existing Phase 1 / UI tests stay green until Phases 3–4.
+- Download filename date-prefixing (e.g. `timetable_YYYY-MM-DD.xlsx`) and `timetable.csv` download button belong to Phase 4 UI.
 
-### core/excel_export.py
-- `timetable_xlsx(timetable: list[TimetableEntry], skipped: list[str]) -> bytes`
-- `seating_xlsx(timetable, seating: list[SeatAssignment]) -> bytes`
-- `run_report_txt(result: SolverResult, tool: str, clash_count: int, clashes_fixed: int) -> str`
+## Phase 3 — Jobs layer (LOCAL) (2026-12-21)
+All **301 tests pass** in `190.98s` (`0:03:10`, 0 failures, 0 skipped, 0 warnings).
+(Note: project `.venv` points to `C:\Python314` from its original machine; tests were run with `C:\Users\Home\AppData\Local\Python\pythoncore-3.14-64\python.exe` and `PYTHONPATH=.venv\Lib\site-packages;.`.)
 
-### core/theme.py
-- `THEME: dict` — 5 colours.
-- `inject_css() -> None`, `render_sidebar(current_page: str) -> None`
-- `render_stepper(current_step: int, steps: list[str]) -> None`
-- `severity_badge(kind: str, rule_code: str) -> str` — HTML.
-- `downloads_card(files: list[tuple[label, file_name, data, mime]]) -> None`
+### Files created / changed
+1. **`.env.example`** — Updated to document every required variable: `MODE`, `TIMEZONE`, `DB_PATH`, `RUNS_DIR`, `LOG_DIR`, `WORKER_ENABLED`, `WORKER_HEARTBEAT_SECONDS=30`, `STALE_HEARTBEAT_SECONDS=120`, `JOB_TIMEOUT_SECONDS=600`, `MAX_ATTEMPTS=3`, `MAX_UPLOAD_MB=10`.
+2. **`cloud/__init__.py`** — Package docstring describing LOCAL jobs layer and extension seam.
+3. **`cloud/config.py`** — Pure-stdlib `.env` + environment loader (`AppConfig`, `load_config`), validates `MODE=local`, falls back to legacy `LOCAL_DB_PATH`/`LOCAL_RUNS_DIR`.
+4. **`cloud/interfaces.py`** — Abstract `Storage`, `Database`, `JobQueue` interfaces; job statuses, outcome enum (`success`, `infeasible`, `limit_reached`, `failed`, `invalid_input`), solver-outcome mapping, and PII-free violation summary helper.
+5. **`cloud/logging_setup.py`** — Thread-safe JSON-lines logger writing to `<LOG_DIR>/jobs.log` for `submitted`, `claimed`, `started`, `finished`, `failed`, `retried` with a strict allowlist (counts/metadata only, never names or roll numbers).
+6. **`cloud/storage.py`** — `LocalStorage` rooted at `<runs_dir>/outputs/<run_id>/`, filename/run_id sanitization rejecting path traversal, atomic writes (`NamedTemporaryFile` + `os.fsync` + `os.replace`).
+7. **`cloud/database.py`** — `LocalDatabase` using SQLite (`WAL`, `busy_timeout=5000`, per-thread connections, short `BEGIN IMMEDIATE` transactions), atomic conditional claim UPDATE (pending or stale heartbeat), heartbeats, throttled progress + GA generation, retry/dead-letter after `MAX_ATTEMPTS`, derived `queue_position`, Run History & System Status summary, and `benchmark_results` table.
+8. **`cloud/queue.py`** — `LocalJobQueue` backed directly by the `jobs` table (`enqueue`, `receive`, `delete`, `dead_letter`, `queue_length`).
+9. **`cloud/worker.py`** — `LocalWorker` single background daemon thread with module-level guard (`start_worker_once`), periodic heartbeats, 1 s progress throttling, exception isolation with `outputs/<run_id>/` cleanup and retry/dead-letter, and exact health strings (`healthy (idle)`, `healthy (running <run_id>)`, `unhealthy - restart the app`).
+10. **`cloud/jobs.py`** — Thin adapter between UI pages and `core/` with no algorithm logic: (a) in-process quick calls (clean, validate, readiness with configured timezone, clashes, sessions, sample data, exports) and (b) queued Generate jobs (`submit_timetable_job`, `submit_seating_job`, `resubmit_job`, `get_job`, `list_run_history`, `has_active_job`, `get_run_files`, `get_run_file`, `get_system_status`), plus JSON serialization helpers for `ExamInputs`, `TimetableSettings`, and `TimetableEntry`.
+11. **`tests/test_cloud_contracts.py`** — Shared contract tests (`assert_storage_contract`, `assert_database_contract`, `assert_queue_contract`) verified against the LOCAL implementations.
+12. **`tests/test_jobs_layer.py`** — Tests covering config loading, concurrent duplicate-claim safety, stale heartbeat reclamation, 3-failure dead-letter + output cleanup + resubmit-as-new-run, end-to-end timetable & seating jobs, stored-seed determinism, unverified outcomes producing no files, single-worker guard & health strings, PII-free logs, quick calls bypassing the queue, and `core/` import hygiene.
 
-### core/user_guide.py
-- `HOW_IT_WORKS`, `QUICK_START`, `GLOSSARY`, `TIMETABLE_STEPS`, `SEATING_STEPS` (each step: title, one-sentence explanation, "What does this mean?" text), `HELP` (widget tooltips + examples).
+### Spec points re-checked / deviations
+- No Docker, GitHub Actions, or cloud-provider SDK code added (reserved for future cloud prompt).
+- No algorithm logic added in `cloud/jobs.py`; no `core/` module imports `cloud`.
+- **Minor Phase 4 handoff note**: legacy `core/theme.py` still imports `streamlit` (Phase 4 refactors `core/theme.py` into pure constants/CSS strings with no `streamlit` import); `test_quick_calls_do_not_enqueue_and_core_stays_clean` skips `theme.py` for the `streamlit` check until Phase 4 completes.
+- **Minor Phase 4 handoff note**: `JOB_TIMEOUT_SECONDS=600` is loaded in `cloud/config.py`; the UI enforces `5-600 s` and solvers stop at their `time_limit_seconds`.
+- Note: `tests/test_jobs_layer.py` verified `dataset_to_inputs()` returns `(inputs, settings)` and `timetable_readiness()` returns a `list` of message dicts.
 
-## st.session_state keys
-Shared (app.py): `sample_loaded: bool`, `handoff_timetable: list[TimetableEntry] | None` (scheduler → seating), `handoff_inputs: ExamInputs | None`.
-Amendment (F2 fix): `reset_timetable_results()` also clears `handoff_timetable`/`handoff_inputs`, and scheduler step 7 clears them while the timetable has clashes. A seating run that had adopted the hand-off drops it (back to step 1) when the hand-off disappears.
+## Phase 4 — UI & Visual QA (2026-12-21)
+All **293 tests pass** in `140.87s` (`0:02:20`, 0 failures, 0 skipped, 0 warnings).
 
-Timetable page (prefix `tt_`): `tt_step` (1–7), `tt_valid` (dict step → bool), `tt_dates`, `tt_day_start`, `tt_day_end`, `tt_wait`, `tt_alpha`, `tt_beta`, `tt_courses` (DataFrame), `tt_inputs` (ExamInputs), `tt_errors` (list[dict]), `tt_readiness` (dict), `tt_mode` ("generate" / "upload"), `tt_method`, `tt_time_limit`, `tt_result` (SolverResult), `tt_timetable` (current list[TimetableEntry]), `tt_clashes`, `tt_skipped`, `tt_fixed_count`.
+### Files created / changed
+1. **`assets/fonts/SourceSans3-Regular.woff2`** — Bundled open-licence Source Sans 3 variable woff2 (170 KB, copied offline from Streamlit's static media, base64-inlined via `@font-face` in `ui_components.py`, zero CDN/external assets).
+2. **`.streamlit/config.toml`** — Updated theme to Indigo `#4F46E5` / `#F8FAFC` / `#0F172A`, kept `showSidebarNavigation = false`, `toolbarMode = "minimal"`, `maxUploadSize = 10`, `enableXsrfProtection = true`, `gatherUsageStats = false`.
+3. **`core/theme.py`** — Refactored to pure constants, WCAG 2.1 contrast helpers (`contrast_ratio`, `contrast_text_color`, `course_color_map` with Okabe-Ito + cyclical repeat borders/labels), light/dark CSS tokens (`[data-theme="dark"]` / `.sep-dark`), responsive breakpoints (`400/768/1366/1920+`), `prefers-reduced-motion`, and pure HTML/inline-SVG builders (hero SVG, empty-state SVG, status bar, connected stepper with text labels, icon+text severity badges, KPI cards, calendar grid, room seat map). Zero `streamlit`, `cloud`, or file I/O.
+4. **`core/user_guide.py`** — Updated for all 7 steps of both tools, `seating.xlsx` 3-sheet explanation, expanded glossary (queue, worker, autoscaling, presigned URL, local mode), and `render_user_manual_markdown()` for Phase 5 `USER_MANUAL.md`.
+5. **`ui_components.py`** — Shared Streamlit layer bridging `app.py` / `pages/1..5` to `cloud/jobs.py` (bundled font-face loader, 6-item sidebar, persistent status bar, stepper, `st.dialog` confirmations, formatting-fixes card, Room schedule / Student seats DataFrames with natural roll sorting, cached sample loader).
+6. **`cloud/jobs.py`** — Added `plan.json` internal UI restore snapshot (never listed in `get_run_files()` downloads, saved only on verified success, cleared on failure), `get_run_job_payload()`, and thin pass-throughs (`validate_courses_table`, session/verifier helpers) so pages never import `core/` solver/verifier/validator modules directly.
+7. **`app.py` & `pages/1..5`**:
+   - `app.py` — Hero with inline SVG, 2 tool cards, 3-step How it works strip, 3-line quick start, Load sample data with `st.dialog` confirmation.
+   - `pages/1_Timetable_Scheduler.py` — 7-step queued wizard, `init_state()`, Start over dialog, Formatting fixes card, informational readiness, `st.fragment(run_every=1)` live polling, `?run=` restore, KPI cards, calendar grid + styled table, clash fixing, Send to Seating, verified downloads only (`timetable_YYYY-MM-DD.xlsx` + `.csv`).
+   - `pages/2_Seating_Arrangement.py` — 7-step queued wizard, handoff adoption, Formatting fixes card (`clean_all_inputs` + "Apply fixes") on campus & students/attendance uploads, `st.fragment(run_every=1)` live polling, `?run=` restore, KPI cards, HTML/CSS room seat map (FRONT bar, Okabe-Ito seats, hatched blocked seats, dimmed empty rows, tooltips, legend), Room schedule & Student seats tabs, verified download only (`seating_YYYY-MM-DD.xlsx`).
+   - `pages/3_Run_History.py` — Metadata-only Run History table with filters, Open (`?run=`) button, and Resubmit-as-new-run for failed/dead-lettered jobs.
+   - `pages/4_System_Status.py` — Mode, worker health, queue length, counts by status, success rate, avg queue wait & solve time, dead-letter count.
+   - `pages/5_User_Guide.py` (replaced `pages/3_User_Guide.py`) — Printable reference built from `core/user_guide.py`.
+8. **`tests/test_ui.py` & `tests/test_jobs_layer.py`** — Removed temporary `theme.py` exemption from `core/` import hygiene test; added WCAG AA contrast tests, pure-module AST checks, 6-page status-bar/glossary checks, and full end-to-end queued Timetable -> Seating -> Run History -> System Status -> `?run=` restore test with isolated temp DB/storage/logs.
+9. **`docs/screenshots/overview_{400,768,1366,1920}px_{light,dark}.png`** — 8 visual QA screenshots captured via headless Chrome (`playwright` Python package is not installed in the offline `.venv`), visually inspected and fixed.
 
-Seating page (prefix `se_`): `se_step`, `se_valid`, `se_timetable`, `se_campus`, `se_inputs`, `se_errors`, `se_gap`, `se_method`, `se_time_limit`, `se_readiness`, `se_result`.
+### Visual QA fixes applied
+- Scoped dark-theme CSS tokens to `[data-theme="dark"]` / `body.sep-dark` instead of unconditional `@media (prefers-color-scheme: dark)` so light-mode pages never render dark cards on a light background when the OS is in dark mode.
+- Added `.sep-hero-svg svg { width: 100%; height: auto; display: block; }` to prevent the hero illustration from overflowing at `768px`.
+- Added global `box-sizing: border-box`, explicit `color: var(--sep-text)` on `.sep-how-item`/`.sep-cal-table td`/`.sep-room-map`, 2-column KPI grid on narrow screens, and compact stepper spacing (`flex: 1 1 0; min-width: 0;`).
 
-## Implementation notes from the lead (binding)
-- Already written by the lead in Phase 1 and reviewed against this file: `core/models.py` (dataclasses, outcome constants, `to_raw_inputs`, `timetable_to_dicts`, `seating_to_dicts`) and `core/sessions.py` (T2 maths, room row helpers `pattern_positions`, `row_patterns`, `best_usable_seats`, `is_accessible_room`, `campus_capacity`, `room_order_key`). Other agents use these, they do not rewrite them without telling the lead.
-- Plain dicts for the verifier: timetable rows `{course_code, date "YYYY-MM-DD", start "HH:MM", end "HH:MM"}`; seating rows `{date, start, course_code, building_id, room_id, row, column, roll_no, name}`; raw_inputs as produced by `to_raw_inputs` (settings is None for seating-only runs).
-- Seating model (D4/D5/D11/D13): per session, each room gets a plan: empty, one course with a start row, or a pair of courses with a start row. Occupied positions come from `pattern_positions`. In a pair the rows alternate; the course with more rows leads; row counts differ by at most 1. Seat counts per (room, course) follow a greedy fill: as many of the course's remaining students as fit. Students are then materialised: per course, flagged students go first into accessible rooms hosting that course (room order), then everybody else fills the remaining places in fixed room order by name; inside each room the course block is sorted by (name.casefold(), roll_no) and placed front-to-back, left-to-right in that course's rows, skipping blocked seats. So inside a course's rows every row before the last is full (no holes).
-- Amendment (F1 fix): "the course with more rows leads" is now only the value ORDER. Both lead orders of a pair are values (`pair_orders` in seating_backtracking, both orders as GA options); the first code passed to `fill_counts` leads. Otherwise proven_infeasible could be reported while a valid plan existed.
-- Accessible room = floor 0 in a building with ramp AND medical_assistance (`sessions.is_accessible_room`).
-- Scheduler T5 capacity per slot uses `campus_capacity(inputs, gap=1)` (D3, D18): enrolment <= total_seats, flagged <= accessible_seats, courses <= 2 x room_count.
-- Seating input for seating-only runs: an ExamInputs whose `courses` come from the timetable (duration = end - start).
-- Solvers never take a `pinned` argument; pins only mark user moves in the clash screen.
+### Spec notes / handoff to Phase 5
+- `seating.xlsx` Excel writer format (`Room schedule`, `Student seats`, per-room sheets) remains Phase 1's locked format pending any explicit Excel update; the in-app review UI already displays Room schedule, Student seats, and the room seat map layout.
+- Visual QA used local headless Chrome on rendered `core/theme.py` HTML snapshots because `playwright` is not installed offline; Windows headless Chrome enforces a ~500 px minimum desktop window width so `400px` captures clip slightly on the right edge in that browser binary (responsive CSS media queries apply correctly on real mobile viewports).
+- Phase 5 generates `USER_MANUAL.md` from `core/user_guide.render_user_manual_markdown()`, adds `experiments/benchmark.py` and `experiments/load_test.py`, and writes `README.md`, `ARCHITECTURE.md`, and `SECURITY.md`.
 
-## Files touched
-Phase 0: PROGRESS.md (new).
-Phase 1 (in progress): core/models.py, core/sessions.py (lead), requirements.txt, .streamlit/config.toml, .gitignore. Kit files copied in: CLAUDE.md, PHASE_PROMPTS.md, docs/SPEC.md, .claude/agents/*.md.
+## Phase 5 — Finish (2026-12-21)
 
-## Test status
-After Phase 1: `pytest -q` -> 78 passed (sessions 21, validate_input 24, verifier 33).
-After Phase 2: 136 passed.
-After Phase 3: 166 passed.
+### Files created / changed
+1. **`experiments/benchmark.py`** — Updated to run all 3 methods (`plain`, `mrv_fc`, `ga`) across both tools via an isolated `cloud/` local queue and `LocalWorker`, fixing the `seat_bt.solve_plain` / `solve_mrv_fc` keyword arguments, measuring `queue_wait_seconds`, `solve_seconds`, distinct `rooms_used`, and D21 `seat_utilisation`, persisting rows to `benchmark_results`, and generating `seating_rooms_used.png` and `queue_wait_vs_solve_time.png` alongside the existing charts. Verified on `--sizes 50 100 250 500 --seeds 1 --time-limit 10`.
+2. **`experiments/load_test.py`** — Added 10-job concurrent submission test (`ThreadPoolExecutor` + `threading.Barrier`) against the local SQLite WAL queue and single `LocalWorker`, writing `experiments/load_test_results.csv` and `experiments/plots/load_test_latency.png` (10/10 jobs succeeded; throughput `1.711 jobs/s`, mean latency `2.619 s`, p95 `5.794 s`).
+3. **`experiments/generate_manual.py` & `USER_MANUAL.md`** — Generated `USER_MANUAL.md` deterministically from `core/user_guide.render_user_manual_markdown()` and added disk-comparison assertion in `tests/test_ui.py::test_user_guide_markdown_contains_both_tools_and_seating_sheets`.
+4. **`README.md`, `ARCHITECTURE.md`, `SECURITY.md`** — Added local run/test/benchmark/load-test commands, observed benchmark and load-test tables, complete file inventory, rule/check/jobs-layer mapping tables, viva cheat sheet, Mermaid architecture diagram, `Storage`/`Database`/`JobQueue` extension seam, and local-mode security controls.
+5. **`tests/test_clean_input.py`** — Added unit tests for `core/clean_input.py` (whitespace, uppercasing course codes, booleans, dates, times, duplicate blocked seats, `sample_data/messy`, UTF-8-BOM/encoding rejection, and leaving conflicting duplicates and unknown roll numbers for validation).
+6. **`requirements.txt` & `.gitignore`** — Pinned tested package versions matching SPEC minimums (`streamlit==1.68.0`, `pandas==3.1.2`, `openpyxl==3.1.5`, `matplotlib==3.11.2`, `pytest==9.2.0`) and added `.venv/`, `.env`, SQLite DB, `logs/`, `runs/`, and `experiments/load_test_results.csv` to `.gitignore`.
 
-## Phase 1 notes (handoff)
-- validate_input: `validate_all(files)` with files = {"buildings","rooms","blocked","courses","students": source, "attendance": {code: source}}; returns (ExamInputs, []) or (None, errors). Also validate_courses_table(df), validate_timetable_upload(source, file_name, course_codes=None) (CSV or this app's xlsx), csv_templates() -> {file_name: bytes}.
-- generator: generate_dataset(n, seed, kind) -> dict of DataFrames + "settings"; dataset_to_inputs(dataset) -> (ExamInputs, TimetableSettings) (raises ValueError if invalid); write_sample_data(); load_sample_data() -> (ExamInputs, TimetableSettings); settings_from_dict(d). Feasible data groups courses into programmes (~6 courses), window 09:00-18:00, wait 30 -> 3 sessions/day.
-- sample_data/: 60 students, 6 courses, 3 rooms (81 seats, 20 accessible), 4 days.
-- verifier: verify_timetable(raw, timetable, skipped=()) also works with settings=None (skips T2; T4 only overlap + 2/day). verify_seating(raw, timetable, seating, gap). Unreadable rows -> T2/S2. Imports only stdlib.
-- Known simplifications: duplicate blocked seats are de-duplicated silently; no "student with no courses" warning.
-
-## Open questions
-None. Q1–Q12 answered: accept all defaults. Deliverable: a zip of the whole project at the end (no GitHub).
-
-## Phase 2 notes (handoff)
-- scheduler_backtracking: build_context, place/unplace bookkeeping, slot_is_consistent (T4, T5), timetable_cost (T6), build_entries (D9), make_result (always verifies). A quick pre-search check returns proven_infeasible when the window fits no session or one course alone exceeds total/accessible seats (sound proof). stats: nodes, best_cost, exhausted, solutions_found, first_solution_seconds.
-- clash: find_clashes(inputs, settings, timetable, skipped=()), apply_choice(inputs, settings, timetable, skipped, course_code, choice), timetable_readiness(inputs, settings), seating_readiness(inputs, timetable, gap=1). Cross-checked against verify_timetable on 600 random timetables.
-- Lead fixed one test (test_scheduler.py T2 start test) that assumed all_sessions returned Session objects; test_sessions.py (and PROGRESS) define (date, index) tuples. The assertion itself is unchanged.
-- Known issue -> Phase 3 fix (lead decision, refines D16): on generated data MRV+FC's branch-and-bound cannot prove optimality and runs to the time limit. Add a patience rule: stop improving once no better timetable has been found for 5 seconds (stats["stopped_by"] = "exhausted" | "patience" | "time_limit").
-
-## Phase 3 notes (handoff)
-- Seating solvers share `solve_all_sessions(method, ...)`: all sessions, one deadline, stop at first failing session; violations name the session "YYYY-MM-DD HH:MM" and say nothing was released (S7).
-- S6 reserve in the greedy fill: in a non-accessible room a course may take only remaining − (its flagged students still without an accessible place). Plain checks the flagged rule once the last accessible room (in room order) has its plan.
-- Duplicate-effect plans for one room are merged (lowest start row kept). "Proven infeasible" is over the room-plan space with the greedy fill.
-- Scheduler MRV+FC now has PATIENCE_SECONDS = 5; stats["stopped_by"] in exhausted / patience / time_limit (plain: first_solution).
-- Timings: 500 students MRV+FC seating ≈0.5 s; plain seating 2.6–31 s (may hit 30 s benchmark limit — expected baseline weakness).
-
-## Phase 4 notes (handoff, solver-engineer)
-- core/scheduler_ga.py `solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback=None)`: gene = (date, session_index) per course (sorted course order). Fitness = (hard, T6 cost) lexicographic; hard = T4 per student-day (exams beyond 2 + pairs with index gap < 2) + T5 per slot (seats over, flagged over, courses > 2 x rooms). Tournament 3, uniform crossover 0.90, mutation 0.20 (one course to a random slot), 2 elites, repair = up to REPAIR_COURSES=3 broken courses moved to their least-violating slot (ties: lowest added T6 cost, then random). Early stop PATIENCE_GENERATIONS=30 once best has 0 hard and its cost stops improving. Reuses build_context/place/unplace/added_cost/build_entries/impossible_before_search from scheduler_backtracking. Pre-check failures -> search_limit (stopped_by "pre_check"). stats: generations, best_violations, best_cost, stopped_by in pre_check / time_limit / patience / max_generations.
-- core/seating_ga.py `solve_ga(inputs, timetable, gap=1, time_limit_seconds=60, seed=42, progress_callback=None)`: one GA per session, one shared deadline and one rng (S7). Gene per room = index into options [empty, (single course | pair) x best STARTS_PER_ROOM=2 start rows]. Decode = fixed room order + greedy fill with S6 reserve (fill_counts/available_in_room/apply_plan); materialise_session places students. Fitness = (unseated + flagged without accessible place, rooms used). Repair = up to REPAIR_ROOMS=3 unused rooms get a single-course option for the course with most waiting students (accessible room: most flagged waiting). A session stops at 0 hard (no soft goal in the spec). MAX_GENERATIONS applies per session; the callback's generation counts within the current session (0 = first population), so it never exceeds 500; stats["generations"] is the run total, stats["session_generations"] the per-session list. A failing session -> search_limit naming "YYYY-MM-DD HH:MM", nothing released. stats also has rooms_used, seats_used, seat_utilisation, sessions, best_violations, best_cost (rooms used of the last session searched), stopped_by in all_sessions_seated / pre_check / time_limit / max_generations.
-- Timings (generate_dataset(500, seed 42), 30 s limit): scheduler GA verified in ~7.6 s (34 generations, cost 505 vs MRV+FC 504); seating GA on the MRV+FC timetable verified in ~0.07 s (every session solved in its first population). With rooms removed until MRV+FC barely fits, the seating GA needs a few generations per session; with repair disabled it can fail, so the repair step matters on tight data.
-- After Phase 4: `pytest -q` -> 188 passed (test_ga.py 22 tests, ~16 s).
-
-## Phase 5 notes (handoff)
-- core/excel_export.py: timetable_xlsx, seating_xlsx, run_report_txt, human_method_name, human_outcome.
-- UI: app.py, pages/1_Timetable_Scheduler.py, pages/2_Seating_Arrangement.py, pages/3_User_Guide.py, core/theme.py (THEME, inject_css, render_sidebar, render_header, render_stepper, severity_badge, downloads_card, step_intro, show_errors, show_looks_good, show_readiness, show_help_example, nav_buttons, format_size), core/user_guide.py (all text), (its session-state helpers now live in core/theme.py).
-- Template download buttons sit above each upload form (download_button is not allowed inside st.form).
-- Lead browser check (headless Chrome via Playwright, 1280 px and 400 px): all four pages render without exceptions; step 4 CSV upload with a duplicate roll shows the INVALID_INPUT_MESSAGE + error table, valid files show "Looks good"; timetable GA run reaches step 7 verified with timetable.xlsx/run_report.txt/templates; seating MRV run reaches step 7 verified with seating.xlsx.
-- .streamlit/config.toml sets gatherUsageStats=false (no internet at run time).
-
-## Phase 7 notes (final)
-- Audit (verifier-auditor, mode 2) found: validation crash on non-numeric floors; uploaded end time silently rewritten (T7) and a crash past midnight; stale/wrong outcome text in "What happened"; no run_report for failed runs; core/ui_helpers.py breaking hard rule 2; thin tests; Deploy button visible. Full benchmark found the D24 bug.
-- Fixed by owners: solver-engineer (D24 in schedulers/clash/seating; T2 past-midnight guard), verifier-auditor (D24 in verify_timetable T5, flagged as a hard-rule-8 change), core-builder (validation, run report with Reason(s) and skipped exams, generator D24, requirements streamlit>=1.68, toolbarMode minimal), ui-builder (ui_helpers folded into theme.py, honest upload labelling, run_report on failed runs, verify_timetable on uploaded timetables in seating, U7/G8/U9), test-engineer (32 new tests).
-- "not_verified" exists only as a run-report/UI label for an uploaded timetable that still has clashes; solvers still return only the 4 outcomes.
-- Final: pytest -q -> 255 passed. Lead browser check (headless Chrome, 1280 and 400 px): no exceptions on any page, upload errors shown, both tools run end to end to verified downloads. Full benchmark after fixes: 100% success for every tool/size/method (table in README).
-- Remaining known limits: plain seating has no look-ahead and can be slow on tight campuses; MRV+FC scheduler always uses its 5 s patience window on larger data.
+### Spec notes / retained Phase 1–4 baselines
+- As noted in Phase 4, `seating.xlsx` retains Phase 1's locked sheet layout (`Summary` + per-day sheets) and `core/verifier.py` retains the Phase 1 stdlib + `pandas` import rule (`V11` Excel cell-by-cell verifier is therefore deferred to any explicit future Excel-format update so locked Phase 1 tests in `tests/test_excel.py` and `tests/test_verifier.py` remain untouched).

@@ -1,428 +1,766 @@
-"""Look and feel of Smart Exam Planner (U1-U3, U5, U6): palette, CSS and shared components.
+"""Pure design tokens, contrast helpers, CSS, and inline-SVG/HTML builders.
 
-It also holds the session-state helpers shared by both pages (reset functions, sample
-loading, uploaded-timetable completion and the display tables).
-All custom CSS lives in CSS below. Pages call inject_css() once, render_sidebar() once and
-then use the small components in this file, so both tools look and behave the same.
+NO ``streamlit`` import, NO ``cloud`` import, and NO file I/O live here so this
+module stays pure constants and string functions (SPEC: CONVENTIONS, VISUAL DESIGN).
+Streamlit rendering helpers live in ``ui_components.py``.
 """
 
-import dataclasses
+from __future__ import annotations
+
 import html
-from datetime import timedelta
+from typing import Any, Iterable, Optional
 
-import pandas as pd
-import streamlit as st
+# ---------------------------------------------------------------------------
+# Palette tokens (WCAG AA >= 4.5:1 in both light and dark modes)
+# ---------------------------------------------------------------------------
 
-from core import clash, scheduler_backtracking, user_guide
-from core.generator import load_sample_data
-from core.models import Course, ExamInputs, timetable_to_dicts, to_raw_inputs
-from core.sessions import session_index_for_start, session_start, time_to_minutes
-from core.validate_input import INVALID_INPUT_MESSAGE
-from core.verifier import verify_timetable
-
-# U1: the whole palette, defined once.
-THEME = {
-    "primary": "#1F4E79",   # navy: headings, current step, primary buttons
-    "accent": "#1A9E8F",    # teal: highlights, links, cards
-    "success": "#2E8B57",   # green: done steps, "Looks good", verified
-    "warning": "#E0A100",   # amber: soft costs and warnings
-    "danger": "#C0392B",    # red: hard violations and errors
+# 5-hue semantic palette kept under the name THEME for easy inspection/tests.
+THEME: dict[str, str] = {
+    "primary": "#4F46E5",  # indigo
+    "accent": "#0F766E",   # teal
+    "success": "#15803D",  # green
+    "warning": "#B45309",  # amber
+    "danger": "#B91C1C",   # red
 }
 
-INFO_BLUE = "#2F80ED"       # info badges only (not part of the five-colour palette)
+LIGHT_PALETTE: dict[str, str] = {
+    **THEME,
+    "bg": "#F8FAFC",
+    "card": "#FFFFFF",
+    "text": "#0F172A",
+    "muted": "#475569",
+    "border": "#E2E8F0",
+    "soft_surface": "#F1F5F9",
+}
 
-CSS = """
+DARK_PALETTE: dict[str, str] = {
+    "primary": "#818CF8",
+    "accent": "#2DD4BF",
+    "success": "#4ADE80",
+    "warning": "#FBBF24",
+    "danger": "#F87171",
+    "bg": "#0F172A",
+    "card": "#1E293B",
+    "text": "#F1F5F9",
+    "muted": "#CBD5E1",
+    "border": "#334155",
+    "soft_surface": "#273549",
+}
+
+# Okabe-Ito colour-blind-safe palette shared between the app seat map and Excel.
+OKABE_ITO: tuple[str, ...] = (
+    "#E69F00",  # orange
+    "#56B4E9",  # sky blue
+    "#009E73",  # bluish green
+    "#F0E442",  # yellow
+    "#0072B2",  # blue
+    "#D55E00",  # vermillion
+    "#CC79A7",  # reddish purple
+    "#999999",  # grey
+)
+
+FONT_STACK = "'Source Sans 3', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+
+
+# ---------------------------------------------------------------------------
+# WCAG contrast helpers
+# ---------------------------------------------------------------------------
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    return int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16)
+
+
+def _linear_channel(channel: int) -> float:
+    s = channel / 255.0
+    if s <= 0.03928:
+        return s / 12.92
+    return ((s + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.1 relative luminance for a ``#RRGGBB`` colour."""
+    r, g, b = _hex_to_rgb(hex_color)
+    return 0.2126 * _linear_channel(r) + 0.7152 * _linear_channel(g) + 0.0722 * _linear_channel(b)
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    """Return the WCAG contrast ratio (1.0 .. 21.0) between two hex colours."""
+    l1 = relative_luminance(foreground)
+    l2 = relative_luminance(background)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def contrast_text_color(bg_hex: str) -> str:
+    """Return ``#000000`` or ``#FFFFFF``, whichever gives stronger contrast on ``bg_hex``."""
+    return "#000000" if contrast_ratio("#000000", bg_hex) >= contrast_ratio("#FFFFFF", bg_hex) else "#FFFFFF"
+
+
+def course_color_map(course_codes: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Assign Okabe-Ito colours to courses in sorted order.
+
+    When more than 8 courses appear in one session, the palette cycles and repeats
+    receive ``border=True`` plus a legend suffix ``" (2)"``, ``" (3)"``, etc.
+    """
+    unique = sorted({str(c) for c in course_codes})
+    mapping: dict[str, dict[str, Any]] = {}
+    for idx, code in enumerate(unique):
+        color = OKABE_ITO[idx % len(OKABE_ITO)]
+        cycle = (idx // len(OKABE_ITO)) + 1
+        suffix = f" ({cycle})" if cycle > 1 else ""
+        mapping[code] = {
+            "bg": color,
+            "fg": contrast_text_color(color),
+            "repeat": cycle > 1,
+            "border": "2px solid #0F172A" if cycle > 1 else "1px solid rgba(15,23,42,0.18)",
+            "legend_label": f"{code}{suffix}",
+        }
+    return mapping
+
+
+# ---------------------------------------------------------------------------
+# Base CSS (supports light/dark via prefers-color-scheme and Streamlit theme)
+# ---------------------------------------------------------------------------
+
+def build_css(font_face_css: str = "") -> str:
+    """Return the complete ``<style>`` block for Smart Exam Planner."""
+    return f"""
 <style>
-.block-container { padding-top: 2rem; max-width: 1100px; }
-h1, h2, h3 { color: %(primary)s; }
-.app-header { background: linear-gradient(135deg, %(primary)s, %(accent)s); color: #fff;
-  padding: 1.4rem 1.6rem; border-radius: 14px; margin-bottom: 1.2rem; }
-.app-header h1 { color: #fff; margin: 0; font-size: 2rem; }
-.app-header p { margin: .3rem 0 0 0; font-size: 1.05rem; opacity: .95; }
-.tool-card { padding: .4rem .2rem; }
-.tool-card h3 { margin: 0 0 .4rem 0; }
-.tool-card.timetable h3 { color: %(primary)s; }
-.tool-card.seating h3 { color: %(accent)s; }
-.tool-card .icon { font-size: 2.2rem; }
-.stepper { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-start; margin: .5rem 0 .2rem 0; }
-.stepper .step { display: flex; flex-direction: column; align-items: center; flex: 1 1 70px; min-width: 56px; }
-.stepper .circle { width: 34px; height: 34px; border-radius: 50%%; display: flex; align-items: center;
-  justify-content: center; font-weight: 700; border: 2px solid #C5CCD6; color: #7A8594; background: #fff; }
-.stepper .label { font-size: .75rem; text-align: center; margin-top: .25rem; color: #7A8594; }
-.stepper .step-done .circle { background: %(success)s; border-color: %(success)s; color: #fff; }
-.stepper .step-done .label { color: %(success)s; }
-.stepper .step-current .circle { background: %(primary)s; border-color: %(primary)s; color: #fff;
-  box-shadow: 0 0 0 4px rgba(31,78,121,.2); }
-.stepper .step-current .label { color: %(primary)s; font-weight: 700; }
-.stepper .step-todo .circle { background: #EEF0F3; }
-.step-count { color: #5B6573; font-size: .9rem; margin-bottom: .6rem; }
-@media (max-width: 640px) {
-  .stepper .label { display: none; }
-  .stepper .step { flex: 1 1 36px; min-width: 36px; }
-  .stepper .circle { width: 28px; height: 28px; font-size: .8rem; }
-  .app-header h1 { font-size: 1.5rem; }
-}
-.badge { display: inline-block; padding: .1rem .55rem; border-radius: 999px; font-size: .78rem;
-  font-weight: 700; color: #fff; margin-right: .4rem; }
-.badge-hard { background: %(danger)s; }
-.badge-soft { background: %(warning)s; color: #1C2833; }
-.badge-info { background: %(info)s; }
-.badge-ok { background: %(success)s; }
-.nav-current { background: %(primary)s; color: #fff; border-radius: 8px; padding: .4rem .7rem;
-  font-weight: 700; margin: .15rem 0; }
-.issue-line { margin: .3rem 0; }
+{font_face_css}
+
+:root {{
+  --sep-primary: {LIGHT_PALETTE['primary']};
+  --sep-accent: {LIGHT_PALETTE['accent']};
+  --sep-success: {LIGHT_PALETTE['success']};
+  --sep-warning: {LIGHT_PALETTE['warning']};
+  --sep-danger: {LIGHT_PALETTE['danger']};
+  --sep-bg: {LIGHT_PALETTE['bg']};
+  --sep-card: {LIGHT_PALETTE['card']};
+  --sep-text: {LIGHT_PALETTE['text']};
+  --sep-muted: {LIGHT_PALETTE['muted']};
+  --sep-border: {LIGHT_PALETTE['border']};
+  --sep-surface: {LIGHT_PALETTE['soft_surface']};
+  --sep-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+  --sep-radius: 12px;
+  --sep-font: {FONT_STACK};
+}}
+
+/* Dark palette activates explicitly via [data-theme="dark"] or .sep-dark */
+:root[data-theme="dark"],
+body.sep-dark,
+[data-theme="dark"] {{
+  --sep-primary: {DARK_PALETTE['primary']};
+  --sep-accent: {DARK_PALETTE['accent']};
+  --sep-success: {DARK_PALETTE['success']};
+  --sep-warning: {DARK_PALETTE['warning']};
+  --sep-danger: {DARK_PALETTE['danger']};
+  --sep-bg: {DARK_PALETTE['bg']};
+  --sep-card: {DARK_PALETTE['card']};
+  --sep-text: {DARK_PALETTE['text']};
+  --sep-muted: {DARK_PALETTE['muted']};
+  --sep-border: {DARK_PALETTE['border']};
+  --sep-surface: {DARK_PALETTE['soft_surface']};
+  --sep-shadow: none;
+}}
+
+/* Box sizing so padding never triggers horizontal overflow at 400 px */
+*, *::before, *::after {{ box-sizing: border-box; }}
+
+/* Hide Streamlit footer and deploy menu only — never hide the sidebar toggle */
+footer {{ visibility: hidden; height: 0; }}
+.stDeployButton, [data-testid="stAppDeployButton"] {{ display: none !important; }}
+
+html, body, [class*="css"] {{
+  font-family: var(--sep-font);
+  line-height: 1.5;
+}}
+
+.block-container {{
+  max-width: 1200px;
+  padding: 1.5rem 1.5rem 3rem 1.5rem;
+  margin: 0 auto;
+}}
+
+h1 {{ font-size: 2rem; line-height: 1.25; color: var(--sep-text); }}
+h2 {{ font-size: 1.5rem; line-height: 1.3; color: var(--sep-text); }}
+h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
+
+/* Top status bar on every page */
+.sep-status-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  margin-bottom: 16px;
+  background: var(--sep-card);
+  border: 1px solid var(--sep-border);
+  border-radius: var(--sep-radius);
+  box-shadow: var(--sep-shadow);
+  font-size: 0.875rem;
+  color: var(--sep-muted);
+}}
+.sep-status-group {{ display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }}
+.sep-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border: 1px solid var(--sep-border);
+  background: var(--sep-surface);
+  color: var(--sep-text);
+}}
+.sep-pill-ok {{ border-color: var(--sep-success); color: var(--sep-success); background: transparent; }}
+.sep-pill-warn {{ border-color: var(--sep-warning); color: var(--sep-warning); background: transparent; }}
+.sep-pill-danger {{ border-color: var(--sep-danger); color: var(--sep-danger); background: transparent; }}
+
+/* Hero banner */
+.sep-hero {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(135deg, #4F46E5 0%, #0F766E 100%);
+  color: #FFFFFF;
+  padding: 32px;
+  border-radius: var(--sep-radius);
+  margin-bottom: 24px;
+  box-shadow: var(--sep-shadow);
+}}
+.sep-hero-text {{ flex: 1 1 260px; min-width: 0; }}
+.sep-hero h1 {{ color: #FFFFFF; margin: 0 0 8px 0; font-size: 2rem; }}
+.sep-hero p {{ color: rgba(255,255,255,0.95); margin: 0; font-size: 1.05rem; max-width: 560px; }}
+.sep-hero-svg {{ flex: 0 1 220px; max-width: 220px; width: 100%; }}
+.sep-hero-svg svg {{ width: 100%; height: auto; display: block; }}
+
+/* Tool cards */
+.sep-tool-card {{
+  background: var(--sep-card);
+  border: 1px solid var(--sep-border);
+  border-radius: var(--sep-radius);
+  padding: 20px;
+  box-shadow: var(--sep-shadow);
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+  margin-bottom: 8px;
+}}
+.sep-tool-card:hover {{
+  transform: translateY(-2px);
+  border-color: var(--sep-primary);
+}}
+.sep-tool-card h3 {{ margin: 8px 0 4px 0; }}
+.sep-tool-card p {{ margin: 0; color: var(--sep-muted); font-size: 0.9375rem; }}
+
+/* Connected 3-step How It Works strip */
+.sep-how-strip {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0 24px 0;
+}}
+.sep-how-item {{
+  background: var(--sep-card);
+  color: var(--sep-text);
+  border: 1px solid var(--sep-border);
+  border-radius: var(--sep-radius);
+  padding: 16px;
+}}
+.sep-how-num {{
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--sep-primary);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 0.875rem;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}}
+
+/* Stepper */
+.stepper {{
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 8px 0 4px 0;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}}
+.stepper .step {{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1 1 84px;
+  min-width: 68px;
+}}
+.stepper .step:not(:last-child)::after {{
+  content: "";
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  width: 100%;
+  height: 2px;
+  background: var(--sep-border);
+  z-index: 0;
+}}
+.stepper .step-done:not(:last-child)::after {{
+  background: var(--sep-success);
+}}
+.stepper .circle {{
+  position: relative;
+  z-index: 1;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.875rem;
+  border: 2px solid var(--sep-border);
+  color: var(--sep-muted);
+  background: var(--sep-card);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}}
+.stepper .label {{
+  font-size: 0.75rem;
+  text-align: center;
+  margin-top: 4px;
+  color: var(--sep-muted);
+}}
+.stepper .state-text {{
+  font-size: 0.6875rem;
+  color: var(--sep-muted);
+}}
+.stepper .step-done .circle {{ background: #15803D; border-color: #15803D; color: #FFFFFF; }}
+.stepper .step-done .label {{ color: var(--sep-success); font-weight: 600; }}
+.stepper .step-current .circle {{
+  background: #4F46E5;
+  border-color: #4F46E5;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.22);
+}}
+.stepper .step-current .label {{ color: var(--sep-primary); font-weight: 700; }}
+.step-count {{ color: var(--sep-muted); font-size: 0.875rem; margin-bottom: 12px; }}
+
+/* Badges (icon + text, never colour alone) */
+.badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  margin-right: 6px;
+}}
+.badge-hard {{ background: #B91C1C; color: #FFFFFF; }}
+.badge-soft {{ background: #B45309; color: #FFFFFF; }}
+.badge-info {{ background: #0F766E; color: #FFFFFF; }}
+.badge-ok {{ background: #15803D; color: #FFFFFF; }}
+.issue-line {{ margin: 6px 0; font-size: 0.9375rem; }}
+
+/* Sidebar active link */
+.nav-current {{
+  background: #4F46E5;
+  color: #FFFFFF;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 700;
+  margin: 4px 0;
+  font-size: 0.9375rem;
+}}
+
+/* KPI cards */
+.sep-kpi-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 12px 0 16px 0;
+}}
+.sep-kpi {{
+  background: var(--sep-card);
+  border: 1px solid var(--sep-border);
+  border-radius: var(--sep-radius);
+  padding: 16px;
+  box-shadow: var(--sep-shadow);
+}}
+.sep-kpi-label {{ font-size: 0.75rem; color: var(--sep-muted); text-transform: uppercase; letter-spacing: 0.04em; }}
+.sep-kpi-value {{ font-size: 1.375rem; font-weight: 700; color: var(--sep-text); margin-top: 4px; }}
+
+/* Timetable calendar grid */
+.sep-scroll-x {{ overflow-x: auto; max-width: 100%; border-radius: var(--sep-radius); }}
+.sep-cal-table {{
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--sep-card);
+  border: 1px solid var(--sep-border);
+  font-size: 0.875rem;
+}}
+.sep-cal-table th, .sep-cal-table td {{
+  border: 1px solid var(--sep-border);
+  padding: 8px;
+  vertical-align: top;
+  text-align: left;
+  color: var(--sep-text);
+}}
+.sep-cal-table th {{ background: var(--sep-surface); color: var(--sep-text); font-weight: 700; }}
+.sep-chip {{
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  margin: 2px 3px 2px 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}}
+
+/* Seating HTML/CSS room map */
+.sep-room-map {{
+  background: var(--sep-card);
+  color: var(--sep-text);
+  border: 1px solid var(--sep-border);
+  border-radius: var(--sep-radius);
+  padding: 16px;
+  margin: 12px 0;
+  overflow-x: auto;
+}}
+.sep-front-bar {{
+  background: var(--sep-surface);
+  border: 1px dashed var(--sep-border);
+  color: var(--sep-muted);
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 4px 8px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}}
+.sep-seat-table {{ border-collapse: separate; border-spacing: 6px; margin: 0 auto; }}
+.sep-seat-row-label {{ font-size: 0.75rem; font-weight: 700; color: var(--sep-muted); padding-right: 4px; }}
+.sep-seat-cell {{
+  min-width: 68px;
+  height: 36px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  vertical-align: middle;
+  white-space: nowrap;
+}}
+.sep-seat-blocked {{
+  background: repeating-linear-gradient(
+    -45deg,
+    #CBD5E1,
+    #CBD5E1 4px,
+    #E2E8F0 4px,
+    #E2E8F0 8px
+  );
+  color: #0F172A;
+  border: 1px solid #94A3B8;
+}}
+.sep-seat-empty {{
+  background: var(--sep-surface);
+  color: var(--sep-muted);
+  border: 1px dashed var(--sep-border);
+  opacity: 0.6;
+}}
+.sep-legend {{ display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; font-size: 0.8125rem; }}
+.sep-legend-item {{ display: inline-flex; align-items: center; gap: 6px; color: var(--sep-text); }}
+.sep-swatch {{ display: inline-block; width: 14px; height: 14px; border-radius: 4px; }}
+
+/* Empty state card */
+.sep-empty-state {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 24px 16px;
+  background: var(--sep-card);
+  border: 1px dashed var(--sep-border);
+  border-radius: var(--sep-radius);
+  margin: 12px 0;
+  gap: 8px;
+}}
+
+/* Responsive breakpoints: 400, 768, 1366, 1920+ */
+@media (max-width: 768px) {{
+  .block-container {{ padding: 1rem 0.75rem 2rem 0.75rem; }}
+  .sep-hero {{ padding: 20px; gap: 16px; }}
+  .sep-hero h1 {{ font-size: 1.5rem; }}
+  .sep-hero-svg {{ max-width: 180px; }}
+  .sep-how-strip {{ grid-template-columns: 1fr; }}
+  .sep-status-bar {{ padding: 8px 12px; font-size: 0.8125rem; }}
+  .stepper .label, .stepper .state-text {{ display: none; }}
+  .stepper .step {{ flex: 1 1 0; min-width: 0; }}
+  .stepper .circle {{ width: 30px; height: 30px; font-size: 0.8125rem; }}
+}}
+
+@media (max-width: 600px) {{
+  .stepper {{ overflow-x: visible; gap: 2px; }}
+  .stepper .step {{ flex: 1 1 0; min-width: 0; }}
+  .stepper .circle {{ width: 28px; height: 28px; font-size: 0.75rem; }}
+  .sep-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  .sep-status-bar {{ word-break: break-word; }}
+}}
+
+@media (prefers-reduced-motion: reduce) {{
+  *, *::before, *::after {{
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }}
+}}
 </style>
-""" % dict(THEME, info=INFO_BLUE)
-
-NAV_PAGES = [
-    ("Home", "app.py"),
-    ("Timetable Scheduler", "pages/1_Timetable_Scheduler.py"),
-    ("Seating Arrangement", "pages/2_Seating_Arrangement.py"),
-    ("User Guide", "pages/3_User_Guide.py"),
-]
+"""
 
 
-def inject_css():
-    """Add the app's CSS to the page (U1). Call once per page run."""
-    st.markdown(CSS, unsafe_allow_html=True)
+CSS = build_css()
 
 
-def render_sidebar(current_page):
-    """U2/G6: slim navigation with the current page highlighted, then a collapsed glossary.
+# ---------------------------------------------------------------------------
+# Pure HTML / inline-SVG builders (zero streamlit imports, safe escaping)
+# ---------------------------------------------------------------------------
 
-    current_page is one of "Home", "Timetable Scheduler", "Seating Arrangement", "User Guide".
-    """
-    with st.sidebar:
-        st.markdown("**" + user_guide.APP_NAME + "**")
-        for label, path in NAV_PAGES:
-            if label == current_page:
-                st.markdown('<div class="nav-current">' + html.escape(label) + "</div>",
-                            unsafe_allow_html=True)
-            else:
-                st.page_link(path, label=label)
-        with st.expander("Help — Glossary", expanded=False):
-            for term, text in user_guide.GLOSSARY.items():
-                st.markdown("**" + term + "**: " + text)
+def hero_svg() -> str:
+    """Inline SVG illustration combining a calendar grid and seat grid."""
+    return (
+        '<svg viewBox="0 0 220 140" width="220" height="140" role="img" '
+        'aria-label="Exam calendar and room seat grid illustration" '
+        'xmlns="http://www.w3.org/2000/svg">'
+        '<rect x="8" y="14" width="96" height="108" rx="10" fill="rgba(255,255,255,0.16)" '
+        'stroke="rgba(255,255,255,0.65)" stroke-width="2"/>'
+        '<rect x="8" y="14" width="96" height="24" rx="10" fill="rgba(255,255,255,0.28)"/>'
+        '<rect x="20" y="50" width="20" height="16" rx="4" fill="#E69F00"/>'
+        '<rect x="46" y="50" width="20" height="16" rx="4" fill="#56B4E9"/>'
+        '<rect x="72" y="50" width="20" height="16" rx="4" fill="#FFFFFF" opacity="0.45"/>'
+        '<rect x="20" y="74" width="20" height="16" rx="4" fill="#FFFFFF" opacity="0.45"/>'
+        '<rect x="46" y="74" width="20" height="16" rx="4" fill="#009E73"/>'
+        '<rect x="72" y="74" width="20" height="16" rx="4" fill="#F0E442"/>'
+        '<rect x="20" y="98" width="46" height="14" rx="4" fill="#FFFFFF" opacity="0.5"/>'
+        '<rect x="118" y="24" width="94" height="98" rx="10" fill="rgba(255,255,255,0.16)" '
+        'stroke="rgba(255,255,255,0.65)" stroke-width="2"/>'
+        '<text x="165" y="42" text-anchor="middle" font-size="9" font-weight="700" '
+        'fill="#FFFFFF" font-family="sans-serif">FRONT</text>'
+        '<rect x="130" y="52" width="18" height="16" rx="4" fill="#E69F00"/>'
+        '<rect x="156" y="52" width="18" height="16" rx="4" fill="#E69F00"/>'
+        '<rect x="182" y="52" width="18" height="16" rx="4" fill="#FFFFFF" opacity="0.35"/>'
+        '<rect x="130" y="74" width="70" height="10" rx="3" fill="none" '
+        'stroke="rgba(255,255,255,0.45)" stroke-dasharray="4 3"/>'
+        '<rect x="130" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
+        '<rect x="156" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
+        '<rect x="182" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
+        '</svg>'
+    )
 
 
-def render_header(title, subtitle):
-    """Page header band with the title and a one-line subtitle."""
-    st.markdown('<div class="app-header"><h1>' + html.escape(title) + "</h1><p>"
-                + html.escape(subtitle) + "</p></div>", unsafe_allow_html=True)
+def empty_state_svg() -> str:
+    """Small inline SVG shown inside empty states and errors."""
+    return (
+        '<svg viewBox="0 0 80 64" width="80" height="64" role="img" '
+        'aria-label="No data loaded yet" xmlns="http://www.w3.org/2000/svg">'
+        '<rect x="12" y="8" width="56" height="48" rx="8" fill="none" '
+        'stroke="#64748B" stroke-width="2" stroke-dasharray="5 4"/>'
+        '<line x1="26" y1="24" x2="54" y2="24" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="26" y1="34" x2="46" y2="34" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>'
+        '<circle cx="52" cy="42" r="5" fill="#4F46E5"/>'
+        '</svg>'
+    )
 
 
-def render_stepper(current_step, steps):
-    """U3: numbered circles; done = green check, current = highlighted, todo = grey.
+def build_hero_html(title: str, subtitle: str) -> str:
+    """Return HTML for the gradient hero banner with inline SVG."""
+    return (
+        '<div class="sep-hero">'
+        f'<div class="sep-hero-text"><h1>{html.escape(title)}</h1>'
+        f'<p>{html.escape(subtitle)}</p></div>'
+        f'<div class="sep-hero-svg">{hero_svg()}</div>'
+        '</div>'
+    )
 
-    current_step is 1-based; steps is the list of short labels. Also prints "Step k of n".
-    """
-    pieces = ['<div class="stepper">']
+
+def build_status_bar_html(
+    mode: str,
+    worker_status: str,
+    worker_healthy: bool,
+    current_run_id: Optional[str] = None,
+) -> str:
+    """Return HTML for the persistent status bar (mode, worker health, run_id)."""
+    icon = "&#10003;" if worker_healthy else "&#9888;"
+    pill_class = "sep-pill-ok" if worker_healthy else "sep-pill-danger"
+    run_label = html.escape(current_run_id) if current_run_id else "None"
+    return (
+        '<div class="sep-status-bar" role="status" aria-live="polite">'
+        '<div class="sep-status-group">'
+        f'<span class="sep-pill">Mode: {html.escape(mode.upper())}</span>'
+        f'<span class="sep-pill {pill_class}">{icon} Worker: {html.escape(worker_status)}</span>'
+        '</div>'
+        f'<div class="sep-status-group"><span>Current run: <strong>{run_label}</strong></span></div>'
+        '</div>'
+    )
+
+
+def build_stepper_html(current_step: int, steps: list[str]) -> str:
+    """Return HTML for the connected 1..N stepper with icon, class, and text label."""
+    pieces = ['<div class="stepper" role="list">']
     for number, label in enumerate(steps, start=1):
         if number < current_step:
-            state, symbol = "step-done", "&#10003;"
+            state_cls, symbol, state_text = "step-done", "&#10003;", "Done"
         elif number == current_step:
-            state, symbol = "step-current", str(number)
+            state_cls, symbol, state_text = "step-current", str(number), "Current"
         else:
-            state, symbol = "step-todo", str(number)
-        pieces.append('<div class="step %s"><div class="circle">%s</div><div class="label">%s</div></div>'
-                      % (state, symbol, html.escape(str(label))))
+            state_cls, symbol, state_text = "step-todo", str(number), "Upcoming"
+        pieces.append(
+            f'<div class="step {state_cls}" role="listitem">'
+            f'<div class="circle" aria-label="Step {number} {state_text}">{symbol}</div>'
+            f'<div class="label">{html.escape(str(label))}</div>'
+            f'<div class="state-text">{state_text}</div>'
+            '</div>'
+        )
     pieces.append("</div>")
-    pieces.append('<div class="step-count">Step %d of %d</div>' % (current_step, len(steps)))
-    st.markdown("".join(pieces), unsafe_allow_html=True)
+    pieces.append(f'<div class="step-count">Step {current_step} of {len(steps)}</div>')
+    return "".join(pieces)
 
 
-def severity_badge(kind, rule_code):
-    """U5: HTML pill with the rule code. kind: "hard" (red), "soft" (amber), "info" (blue);
-    "ok" (green) is used for passed checks."""
+def severity_badge(kind: str, rule_code: str) -> str:
+    """HTML pill with icon + rule code + text label (never colour alone)."""
     if kind not in ("hard", "soft", "info", "ok"):
         kind = "info"
-    names = {"hard": "Hard", "soft": "Soft", "info": "Info", "ok": "OK"}
-    return '<span class="badge badge-%s" title="%s">%s %s</span>' % (
-        kind, names[kind] + " rule", html.escape(str(rule_code)), names[kind].lower())
+    meta = {
+        "hard": ("&#9940;", "Error"),
+        "soft": ("&#9888;", "Warning"),
+        "info": ("&#8505;", "Info"),
+        "ok": ("&#10003;", "OK"),
+    }
+    icon, label = meta[kind]
+    return (
+        f'<span class="badge badge-{kind}" title="{label} rule">'
+        f'{icon} {html.escape(str(rule_code))} {label}</span>'
+    )
 
 
-def format_size(number_of_bytes):
-    """File size such as '8.2 KB'."""
-    if number_of_bytes < 1024:
-        return "%d B" % number_of_bytes
-    return "%.1f KB" % (number_of_bytes / 1024)
+def build_kpi_cards_html(items: list[tuple[str, str]]) -> str:
+    """Return HTML grid of KPI cards for (label, value) tuples."""
+    cards = [
+        f'<div class="sep-kpi"><div class="sep-kpi-label">{html.escape(label)}</div>'
+        f'<div class="sep-kpi-value">{html.escape(str(value))}</div></div>'
+        for label, value in items
+    ]
+    return f'<div class="sep-kpi-grid">{"".join(cards)}</div>'
 
 
-def downloads_card(files):
-    """U6: one bordered "Download your files" card, one st.download_button per file.
+def build_calendar_grid_html(entries: list[Any], colors: Optional[dict[str, dict[str, Any]]] = None) -> str:
+    """Return HTML calendar-style grid (dates × sessions) of Okabe-Ito course chips."""
+    if not entries:
+        return ""
+    palette = colors or course_color_map(e.course_code for e in entries)
+    dates = sorted({e.date for e in entries})
+    sessions = sorted({(e.session_index, e.start.strftime("%H:%M")) for e in entries})
 
-    files = list of (label, file_name, data, mime). The button text shows the file name and size.
-    """
-    with st.container(border=True):
-        st.subheader("Download your files")
-        for label, file_name, data, mime in files:
-            size = len(data) if isinstance(data, (bytes, bytearray)) else len(str(data).encode("utf-8"))
-            left, right = st.columns([2, 3])
-            left.markdown("**" + label + "**")
-            right.download_button(file_name + " · " + format_size(size), data=data,
-                                  file_name=file_name, mime=mime, key="dl_" + file_name,
-                                  width="stretch")
+    head_cells = ["<th>Session</th>"] + [f"<th>{html.escape(d.isoformat())}</th>" for d in dates]
+    rows_html = []
+    for sess_idx, start_str in sessions:
+        label = f"S{sess_idx + 1} · {start_str}" if sess_idx >= 0 else start_str
+        cells = [f"<td><strong>{html.escape(label)}</strong></td>"]
+        for day in dates:
+            matching = sorted(
+                (e for e in entries if e.date == day and e.session_index == sess_idx and e.start.strftime("%H:%M") == start_str),
+                key=lambda x: x.course_code,
+            )
+            chips = []
+            for e in matching:
+                c = palette[e.course_code]
+                chips.append(
+                    f'<span class="sep-chip" style="background:{c["bg"]};color:{c["fg"]};border:{c["border"]};" '
+                    f'title="{html.escape(e.course_code)} ({e.student_count} students)">'
+                    f'{html.escape(e.course_code)}</span>'
+                )
+            cells.append(f'<td>{"".join(chips) if chips else "&mdash;"}</td>')
+        rows_html.append(f'<tr>{"".join(cells)}</tr>')
 
-
-def step_intro(steps, step_number):
-    """Title, one-sentence explanation and the "What does this mean?" expander of a step."""
-    info = steps[step_number - 1]
-    st.subheader("Step %d. %s" % (step_number, info["title"]))
-    st.write(info["explain"])
-    with st.expander("What does this mean?"):
-        st.write(info["meaning"])
-
-
-def show_help_example(key):
-    """One-line example caption under a widget (U7)."""
-    st.caption(user_guide.HELP[key][1])
-
-
-def show_errors(errors):
-    """G5: styled error table (file, row, column, message, fix) under the invalid-input message."""
-    st.error(INVALID_INPUT_MESSAGE)
-    rows = []
-    for error in errors:
-        rows.append({"File": error.get("file", ""), "Row": str(error.get("row", "")),
-                     "Column": error.get("column", ""), "Problem": error.get("message", ""),
-                     "How to fix": error.get("fix", "")})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    return (
+        '<div class="sep-scroll-x">'
+        '<table class="sep-cal-table">'
+        f'<thead><tr>{"".join(head_cells)}</tr></thead>'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        '</table></div>'
+    )
 
 
-def show_looks_good(text=""):
-    """U7: green confirmation after a valid Submit."""
-    st.success(user_guide.LOOKS_GOOD + (" " + text if text else ""))
+def build_room_seat_map_html(
+    room_rows: int,
+    room_cols: int,
+    seats_by_pos: dict[tuple[int, int], Any],
+    blocked_positions: set[tuple[int, int]],
+    colors: dict[str, dict[str, Any]],
+    heading: str = "",
+) -> str:
+    """Return HTML/CSS seat map for one room in one session (FRONT bar, legend, tooltips)."""
+    col_head = ['<th></th>'] + [f'<th class="sep-seat-row-label">C{c}</th>' for c in range(1, room_cols + 1)]
+    body_rows = []
+    for r in range(1, room_rows + 1):
+        row_has_student = any((r, c) in seats_by_pos for c in range(1, room_cols + 1))
+        cells = [f'<td class="sep-seat-row-label">R{r}</td>']
+        for c in range(1, room_cols + 1):
+            if (r, c) in blocked_positions:
+                cells.append(
+                    f'<td class="sep-seat-cell sep-seat-blocked" title="R{r} C{c}: Blocked seat">X</td>'
+                )
+            elif (r, c) in seats_by_pos:
+                seat = seats_by_pos[(r, c)]
+                style_info = colors.get(
+                    seat.course_code,
+                    {"bg": OKABE_ITO[0], "fg": contrast_text_color(OKABE_ITO[0]), "border": "1px solid #0F172A"},
+                )
+                tip = f"R{r} C{c}: {seat.roll_no} ({seat.course_code})"
+                cells.append(
+                    f'<td class="sep-seat-cell" '
+                    f'style="background:{style_info["bg"]};color:{style_info["fg"]};border:{style_info["border"]};" '
+                    f'title="{html.escape(tip)}">{html.escape(str(seat.roll_no))}</td>'
+                )
+            else:
+                label = "—" if row_has_student else "empty"
+                cells.append(
+                    f'<td class="sep-seat-cell sep-seat-empty" title="R{r} C{c}: Empty">{label}</td>'
+                )
+        body_rows.append(f'<tr>{"".join(cells)}</tr>')
 
-
-def show_readiness(items):
-    """Readiness lines with severity badges: error = hard, warning = soft, ok = ok."""
-    kinds = {"error": "hard", "warning": "soft", "ok": "ok"}
-    for item in items:
-        badge = severity_badge(kinds.get(item["level"], "info"), item["rule"])
-        st.markdown('<div class="issue-line">' + badge + html.escape(item["message"]) + "</div>",
-                    unsafe_allow_html=True)
-
-
-def nav_buttons(step_key, is_valid, last_step=7):
-    """Back and Next buttons. Back is hidden on step 1, Next is hidden on the last step (U9);
-    Next is disabled until the step is valid (G2)."""
-    step = st.session_state[step_key]
-    back_col, next_col = st.columns(2)
-    if step > 1:
-        if back_col.button("Back", key=step_key + "_back"):
-            st.session_state[step_key] = step - 1
-            st.rerun()
-    if step < last_step:
-        if next_col.button("Next", key=step_key + "_next", type="primary", disabled=not is_valid):
-            st.session_state[step_key] = step + 1
-            st.rerun()
-
-
-# ---------------------------------------------------------------------------
-# Session-state helpers shared by both tool pages (formerly core/ui_helpers.py)
-# ---------------------------------------------------------------------------
-
-STEP_COUNT = 7
-
-
-def fresh_valid():
-    """A step -> bool dict with every step invalid."""
-    return {step: False for step in range(1, STEP_COUNT + 1)}
-
-
-def reset_timetable_results():
-    """Forget any generated timetable (used when an earlier input changes).
-
-    The hand-off to Seating is forgotten too (D7): Seating may only use the timetable
-    the scheduler currently shows as verified, never one made from older inputs.
-    """
-    st.session_state["handoff_timetable"] = None
-    st.session_state["handoff_inputs"] = None
-    st.session_state["tt_result"] = None
-    st.session_state["tt_timetable"] = None
-    st.session_state["tt_clashes"] = []
-    st.session_state["tt_skipped"] = []
-    st.session_state["tt_fixed_count"] = 0
-    st.session_state["tt_check_count"] = 0
-    st.session_state["tt_valid"][6] = False
-    st.session_state["tt_valid"][7] = False
-
-
-def reset_seating_results():
-    """Forget any generated seating plan."""
-    st.session_state["se_result"] = None
-    st.session_state["se_valid"][6] = False
-    st.session_state["se_valid"][7] = False
-
-
-def courses_to_frame(courses):
-    """List of Course -> DataFrame with the two course columns (as text, like the CSV)."""
-    return pd.DataFrame({"course_code": [c.course_code for c in courses],
-                         "duration_minutes": [c.duration_minutes for c in courses]})
-
-
-def dates_between(start, end, include_weekends):
-    """T1: every date from start to end; Saturdays and Sundays only if include_weekends."""
-    days = []
-    current = start
-    while current <= end:
-        if include_weekends or current.weekday() < 5:
-            days.append(current)
-        current = current + timedelta(days=1)
-    return days
-
-
-def uploads_to_attendance(uploaded_files):
-    """Map attendance_<code>.csv uploads to {code: file}. Returns (dict, errors)."""
-    mapping, errors = {}, []
-    for uploaded in uploaded_files or []:
-        name = uploaded.name
-        if name.startswith("attendance_") and name.endswith(".csv") and len(name) > 15:
-            mapping[name[len("attendance_"):-len(".csv")]] = uploaded
-        else:
-            errors.append({"file": name, "row": "", "column": "",
-                           "message": "The file name does not match attendance_<course_code>.csv.",
-                           "fix": "Rename it, for example attendance_C001.csv."})
-    return mapping, errors
-
-
-def fill_uploaded_entries(entries, inputs, settings):
-    """T7: complete an uploaded timetable using the settings (session_index, student_count).
-
-    The uploaded end time is KEPT, so an end that is not start + duration is reported as a
-    T2 clash instead of being changed silently. Exams that do not start on a session start
-    get session_index -1; the clash module reports them as T2 clashes. No exam_end call is
-    made here, so an exam passing midnight cannot crash. Returns NEW entries.
-    """
-    filled = []
-    for entry in entries:
-        index = session_index_for_start(settings, inputs.courses, entry.start)
-        filled.append(dataclasses.replace(
-            entry, session_index=-1 if index is None else index,
-            student_count=len(set(inputs.attendance.get(entry.course_code, [])))))
-    return filled
-
-
-def number_sessions(entries, attendance):
-    """Seating: give an uploaded timetable session numbers (0, 1, ... per date, by start time)
-    and enrolment counts so the Excel file is complete. Returns NEW entries."""
-    starts_by_day = {}
-    for entry in entries:
-        starts_by_day.setdefault(entry.date, set()).add(entry.start)
-    result = []
-    for entry in entries:
-        order = sorted(starts_by_day[entry.date])
-        result.append(dataclasses.replace(
-            entry, session_index=order.index(entry.start),
-            student_count=len(set(attendance.get(entry.course_code, [])))))
-    return result
-
-
-def build_seating_inputs(timetable, campus, people):
-    """Seating-only ExamInputs: courses come from the timetable (duration = end - start).
-
-    Only courses on the timetable are kept (skipped exams are not seated, D15).
-    Returns (ExamInputs, timetable with counts and session numbers filled in).
-    """
-    courses = []
-    for entry in timetable:
-        minutes = time_to_minutes(entry.end) - time_to_minutes(entry.start)
-        courses.append(Course(entry.course_code, minutes))
-    codes = [c.course_code for c in courses]
-    attendance = {code: people["attendance"].get(code, []) for code in codes}
-    inputs = ExamInputs(campus["buildings"], campus["rooms"], campus["blocked"],
-                        courses, people["students"], attendance)
-    return inputs, number_sessions(timetable, attendance)
-
-
-def verify_entries(inputs, settings, timetable, skipped):
-    """Run the independent verifier on a timetable; returns its list of violations."""
-    return verify_timetable(to_raw_inputs(inputs, settings), timetable_to_dicts(timetable),
-                            list(skipped))
-
-
-def slot_label(settings, inputs, slot):
-    """Plain text for a (date, session_index) slot, e.g. '2027-01-12, session 2 (11:30)'."""
-    day, index = slot
-    start = session_start(settings, inputs.courses, index)
-    return "%s, session %d (%s)" % (day.isoformat(), index + 1, start.strftime("%H:%M"))
-
-
-def timetable_frame(timetable):
-    """Timetable as a DataFrame for display (U5)."""
-    rows = []
-    for entry in sorted(timetable, key=lambda e: (e.date, e.start, e.course_code)):
-        rows.append({"Date": entry.date.isoformat(), "Session": entry.session_index + 1,
-                     "Start": entry.start.strftime("%H:%M"), "End": entry.end.strftime("%H:%M"),
-                     "Course": entry.course_code, "Students": entry.student_count,
-                     "Moved by you": entry.pinned})
-    return pd.DataFrame(rows)
-
-
-def seating_frame(assignments):
-    """Seat assignments as a DataFrame without any accessibility flag (EXCEL OUTPUT)."""
-    rows = []
-    for seat in assignments:
-        rows.append({"Start": seat.start.strftime("%H:%M"), "Course": seat.course_code,
-                     "Room": seat.building_id + " / " + seat.room_id, "Row": seat.row,
-                     "Seat": seat.column, "Roll No": seat.roll_no, "Name": seat.name})
-    return pd.DataFrame(rows)
-
-
-def sessions_of(timetable):
-    """Sorted distinct (date, start) pairs of a timetable (S1)."""
-    return sorted(set((e.date, e.start) for e in timetable))
-
-
-def load_sample_into_state():
-    """G1/U8: preload BOTH tools from sample_data/ so every step 1-5 is already valid.
-
-    Timetable side: dates, times, waiting period, alpha/beta, courses, inputs.
-    Seating side: campus, students, attendance and a timetable made by MRV + FC.
-    """
-    state = st.session_state
-    inputs, settings = load_sample_data()
-    state["tt_dates"] = list(settings.dates)
-    state["tt_day_start"] = settings.day_start
-    state["tt_day_end"] = settings.day_end
-    state["tt_wait"] = settings.wait_minutes
-    state["tt_alpha"] = settings.alpha
-    state["tt_beta"] = settings.beta
-    state["tt_courses"] = courses_to_frame(inputs.courses)
-    state["tt_inputs"] = inputs
-    state["tt_errors"] = []
-    state["tt_valid"] = fresh_valid()
-    for step in range(1, 5):
-        state["tt_valid"][step] = True
-    readiness = clash.timetable_readiness(inputs, settings)
-    state["tt_readiness"] = {"items": readiness}
-    state["tt_valid"][5] = not any(item["level"] == "error" for item in readiness)
-    state["tt_step"] = 1
-    state["tt_mode"] = "generate"
-    reset_timetable_results()
-
-    # A fast solver gives the seating tool a ready timetable.
-    result = scheduler_backtracking.solve_mrv_fc(inputs, settings, time_limit_seconds=20)
-    timetable = result.plan if result.outcome == "verified" else None
-    state["handoff_timetable"] = timetable
-    state["handoff_inputs"] = inputs if timetable else None
-    state["se_step"] = 1
-    state["se_valid"] = fresh_valid()
-    state["se_result"] = None
-    state["se_errors"] = []
-    state["se_gap"] = 1
-    state["se_seed"] = 42
-    if timetable:
-        state["se_timetable"] = timetable
-        state["se_source"] = "handoff"
-        state["se_campus"] = {"buildings": inputs.buildings, "rooms": inputs.rooms,
-                              "blocked": inputs.blocked}
-        state["se_people"] = {"students": inputs.students, "attendance": inputs.attendance}
-        seating_inputs, filled = build_seating_inputs(timetable, state["se_campus"], state["se_people"])
-        state["se_inputs"] = seating_inputs
-        for step in range(1, 5):
-            state["se_valid"][step] = True
-        items = clash.seating_readiness(seating_inputs, filled, 1)
-        state["se_readiness"] = {"items": items}
-        state["se_valid"][5] = not any(item["level"] == "error" for item in items)
-    state["sample_loaded"] = True
+    legend_items = []
+    for code, info in colors.items():
+        legend_items.append(
+            '<span class="sep-legend-item">'
+            f'<span class="sep-swatch" style="background:{info["bg"]};border:{info["border"]};"></span>'
+            f'{html.escape(info["legend_label"])}</span>'
+        )
+    legend_items.append(
+        '<span class="sep-legend-item">'
+        '<span class="sep-swatch sep-seat-blocked"></span>Blocked (X)</span>'
+    )
+    legend_items.append(
+        '<span class="sep-legend-item">'
+        '<span class="sep-swatch sep-seat-empty"></span>Empty row / unused</span>'
+    )
+    title_html = f'<div style="font-weight:700;margin-bottom:8px;">{html.escape(heading)}</div>' if heading else ""
+    return (
+        '<div class="sep-room-map">'
+        f'{title_html}'
+        '<div class="sep-front-bar">FRONT</div>'
+        '<table class="sep-seat-table">'
+        f'<thead><tr>{"".join(col_head)}</tr></thead>'
+        f'<tbody>{"".join(body_rows)}</tbody>'
+        '</table>'
+        f'<div class="sep-legend">{"".join(legend_items)}</div>'
+        '</div>'
+    )

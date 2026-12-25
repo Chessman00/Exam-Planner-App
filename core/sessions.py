@@ -1,36 +1,65 @@
-"""Session maths (T2) and room row-pattern helpers (S3, S4, D4).
+"""Session timing maths (T1, S1) and room row-pattern helpers (S2, S3, S4, S5, S6).
 
-Session maths: with L = the longest exam and w = the waiting period, session k of a
-day starts at start + k*(L + w), and a day holds floor((end - start + w) / (L + w))
-sessions, so the last session still ends by the daily end time.
+Timetable sessions (T1):
+  With L = longest exam duration and w = waiting period, session k of a day
+  starts at start + k*(L + w), and a day holds floor((end - start + w) / (L + w))
+  sessions so the last session finishes by daily end.
 
-Row helpers: with an empty-row gap g, the occupied rows of a room are
-start_row, start_row + (g+1), start_row + 2(g+1), ... (D4). A fully blocked row can sit
-in an empty position but never in an occupied one.
-These helpers are shared by the scheduler capacity check (T5, D3) and both seating
-solvers. The verifier does NOT use them; it has its own copy of the maths.
+Seating sessions (S1):
+  Exam window = [start, start + duration). Two exams on the same date belong to
+  the same session if their windows overlap, directly or via a chain of overlaps.
+
+Row helpers (S3, S4):
+  With empty-row gap g, occupied rows from start_row are start_row,
+  start_row + (g + 1), start_row + 2*(g + 1), ... A fully blocked row may sit
+  in an empty gap position, never in an occupied position.
 """
 
 from datetime import datetime, time, timedelta
+from typing import Any, Optional
+
+from core.models import (
+    BlockedSeat,
+    Building,
+    Course,
+    ExamInputs,
+    Room,
+    TimetableEntry,
+    TimetableSettings,
+    format_time,
+)
 
 
-def time_to_minutes(value):
-    """Convert a datetime.time into minutes after midnight (09:30 -> 570)."""
+def time_to_minutes(value: time) -> int:
+    """Convert a datetime.time into minutes after midnight (09:30 -> 570).
+
+    Rejects times with seconds or microseconds (T1: whole minutes only).
+    """
+    if getattr(value, "second", 0) != 0 or getattr(value, "microsecond", 0) != 0:
+        raise ValueError(f"Time {value!r} must be in whole minutes (HH:MM) without seconds.")
     return value.hour * 60 + value.minute
 
 
-def minutes_to_time(minutes):
-    """Convert minutes after midnight back into a datetime.time (570 -> 09:30)."""
+def minutes_to_time(minutes: int) -> time:
+    """Convert minutes after midnight (0..1439) into a datetime.time."""
+    if not isinstance(minutes, int) or minutes < 0 or minutes >= 24 * 60:
+        raise ValueError(f"Minutes {minutes!r} out of valid 0..1439 day range.")
     return time(minutes // 60, minutes % 60)
 
 
-def parse_time(text):
-    """Read "HH:MM" (24-hour) text into a datetime.time. Raises ValueError if bad."""
-    return datetime.strptime(str(text).strip(), "%H:%M").time()
+def parse_time(text: str) -> time:
+    """Parse 24-hour 'HH:MM' text into a datetime.time. Raises ValueError on bad input."""
+    cleaned = str(text).strip()
+    if ":" not in cleaned:
+        raise ValueError(f"Time '{text}' must be HH:MM.")
+    parts = cleaned.split(":")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Time '{text}' must parse to whole minutes (HH:MM).")
+    return datetime.strptime(cleaned, "%H:%M").time()
 
 
-def longest_duration(courses):
-    """Return L, the longest exam duration in minutes (T2). Input: list of Course."""
+def longest_duration(courses: list[Course]) -> int:
+    """Return L, the longest exam duration in minutes (T1)."""
     longest = 0
     for course in courses:
         if course.duration_minutes > longest:
@@ -38,90 +67,175 @@ def longest_duration(courses):
     return longest
 
 
-def sessions_per_day(day_start, day_end, longest_minutes, wait_minutes):
-    """T2: number of sessions that fit in one day.
-
-    Formula: floor((end - start + w) / (L + w)). Adding w on top is what lets the
-    last session end exactly at the daily end time (it needs no waiting period after it).
-    Returns 0 when not even one exam fits.
-    """
+def sessions_per_day(
+    day_start: time, day_end: time, longest_minutes: int, wait_minutes: int
+) -> int:
+    """T1: number of timetable sessions that fit in one day."""
     window = time_to_minutes(day_end) - time_to_minutes(day_start)
-    if longest_minutes <= 0 or window < longest_minutes:
+    if longest_minutes <= 0 or wait_minutes < 0 or window < longest_minutes:
         return 0
     return (window + wait_minutes) // (longest_minutes + wait_minutes)
 
 
-def session_times(day_start, day_end, longest_minutes, wait_minutes):
-    """T2: list of (start, end) times of every session of a day.
-
-    Session k starts at start + k*(L + w) and is L minutes long.
-    Example: 09:00-21:00, L=120, w=30 -> 09:00, 11:30, 14:00, 16:30, 19:00.
-    """
+def session_times(
+    day_start: time, day_end: time, longest_minutes: int, wait_minutes: int
+) -> list[tuple[time, time]]:
+    """T1: list of (start, end) times for every session of one day."""
     count = sessions_per_day(day_start, day_end, longest_minutes, wait_minutes)
     first = time_to_minutes(day_start)
-    result = []
+    result: list[tuple[time, time]] = []
     for k in range(count):
         start = first + k * (longest_minutes + wait_minutes)
         result.append((minutes_to_time(start), minutes_to_time(start + longest_minutes)))
     return result
 
 
-def all_sessions(settings, courses):
-    """Every (date, session_index) slot of the exam period, in date then index order.
-
-    Inputs: TimetableSettings and list of Course. Output: list of (date, index) tuples.
-    """
+def all_sessions(
+    settings: TimetableSettings, courses: list[Course]
+) -> list[tuple[Any, int]]:
+    """Every (date, session_index) slot in the exam period, sorted by date then index."""
     longest = longest_duration(courses)
-    count = sessions_per_day(settings.day_start, settings.day_end, longest, settings.wait_minutes)
-    slots = []
+    count = sessions_per_day(
+        settings.day_start, settings.day_end, longest, settings.wait_minutes
+    )
+    slots: list[tuple[Any, int]] = []
     for exam_date in sorted(settings.dates):
         for index in range(count):
             slots.append((exam_date, index))
     return slots
 
 
-def session_start(settings, courses, index):
-    """Start time of session number `index` on any day (T2)."""
+def session_start(
+    settings: TimetableSettings, courses: list[Course], index: int
+) -> time:
+    """Start time of session `index` on any day (T1)."""
     longest = longest_duration(courses)
-    minutes = time_to_minutes(settings.day_start) + index * (longest + settings.wait_minutes)
+    minutes = time_to_minutes(settings.day_start) + index * (
+        longest + settings.wait_minutes
+    )
     return minutes_to_time(minutes)
 
 
-def exam_end(start, duration_minutes):
-    """D9: an exam ends at its session start plus its OWN duration."""
+def exam_end(start: time, duration_minutes: int) -> time:
+    """End time of an exam = start + duration_minutes (caller ensures <= 23:59)."""
     return minutes_to_time(time_to_minutes(start) + int(duration_minutes))
 
 
-def session_index_for_start(settings, courses, start):
-    """Return the session index whose start time equals `start`, or None (T2 check)."""
+def session_index_for_start(
+    settings: TimetableSettings, courses: list[Course], start: time
+) -> Optional[int]:
+    """Return the session index matching `start`, or None if off-grid."""
     longest = longest_duration(courses)
-    count = sessions_per_day(settings.day_start, settings.day_end, longest, settings.wait_minutes)
+    count = sessions_per_day(
+        settings.day_start, settings.day_end, longest, settings.wait_minutes
+    )
     for index in range(count):
         if session_start(settings, courses, index) == start:
             return index
     return None
 
 
-def add_days(value, days):
-    """Shift a date by a number of days."""
+def add_days(value: Any, days: int) -> Any:
+    """Shift a date by `days` calendar days."""
     return value + timedelta(days=days)
 
 
 # ---------------------------------------------------------------------------
-# Room row helpers (S2, S3, S4, D4)
+# S1: Overlapping exam-window session grouping
 # ---------------------------------------------------------------------------
 
-def blocked_set_for_room(room, blocked_seats):
-    """Return the set of (row, column) seats blocked in this room (S2)."""
-    seats = set()
+
+def group_overlapping_sessions(
+    timetable: list[TimetableEntry],
+    durations_by_code: Optional[dict[str, int]] = None,
+) -> list[dict[str, Any]]:
+    """S1: group timetable entries into sessions by overlapping [start, end) windows.
+
+    Two exams on the same date belong to the same session if their windows
+    overlap directly or via a chain of overlaps. Half-open intervals [start, end)
+    mean 09:00 (120 min -> 11:00) and 11:00 do NOT overlap, while 09:00 (180 min
+    -> 12:00) and 11:00 DO overlap.
+
+    Returns a sorted list of dicts:
+      {
+        "date": date,
+        "start": time (earliest start in the session),
+        "end": time (latest end in the session),
+        "label": "YYYY-MM-DD HH:MM",
+        "courses": [sorted course codes],
+        "entries": [TimetableEntry, ...],
+      }
+    """
+    by_date: dict[Any, list[tuple[int, int, str, TimetableEntry]]] = {}
+    for entry in timetable:
+        start_min = time_to_minutes(entry.start)
+        if durations_by_code and entry.course_code in durations_by_code:
+            end_min = start_min + int(durations_by_code[entry.course_code])
+        else:
+            end_min = time_to_minutes(entry.end)
+        by_date.setdefault(entry.date, []).append(
+            (start_min, end_min, entry.course_code, entry)
+        )
+
+    sessions: list[dict[str, Any]] = []
+    for exam_date in sorted(by_date):
+        items = sorted(by_date[exam_date], key=lambda item: (item[0], item[1], item[2]))
+        cur_start, cur_end, _, first_entry = items[0]
+        cur_entries = [first_entry]
+        for start_min, end_min, _, entry in items[1:]:
+            if start_min < cur_end:
+                cur_end = max(cur_end, end_min)
+                cur_entries.append(entry)
+            else:
+                s_time = minutes_to_time(cur_start)
+                e_time = minutes_to_time(min(cur_end, 23 * 60 + 59))
+                sessions.append(
+                    {
+                        "date": exam_date,
+                        "start": s_time,
+                        "end": e_time,
+                        "label": f"{exam_date.isoformat()} {format_time(s_time)}",
+                        "courses": sorted({e.course_code for e in cur_entries}),
+                        "entries": cur_entries,
+                    }
+                )
+                cur_start, cur_end = start_min, end_min
+                cur_entries = [entry]
+        s_time = minutes_to_time(cur_start)
+        e_time = minutes_to_time(min(cur_end, 23 * 60 + 59))
+        sessions.append(
+            {
+                "date": exam_date,
+                "start": s_time,
+                "end": e_time,
+                "label": f"{exam_date.isoformat()} {format_time(s_time)}",
+                "courses": sorted({e.course_code for e in cur_entries}),
+                "entries": cur_entries,
+            }
+        )
+    return sessions
+
+
+# ---------------------------------------------------------------------------
+# Room row helpers (S2, S3, S4, S5, S6)
+# ---------------------------------------------------------------------------
+
+
+def blocked_set_for_room(
+    room: Room, blocked_seats: list[BlockedSeat]
+) -> set[tuple[int, int]]:
+    """Return the set of blocked (row, column) coordinates in `room` (S2)."""
+    seats: set[tuple[int, int]] = set()
     for seat in blocked_seats:
         if seat.building_id == room.building_id and seat.room_id == room.room_id:
             seats.add((seat.row, seat.column))
     return seats
 
 
-def usable_seats_in_row(room, blocked, row):
-    """Number of non-blocked seats in one row (S2). blocked is a set of (row, column)."""
+def usable_seats_in_row(
+    room: Room, blocked: set[tuple[int, int]], row: int
+) -> int:
+    """Count non-blocked seats in `row` of `room` (S2)."""
     count = 0
     for column in range(1, room.columns + 1):
         if (row, column) not in blocked:
@@ -129,34 +243,32 @@ def usable_seats_in_row(room, blocked, row):
     return count
 
 
-def usable_columns_in_row(room, blocked, row):
-    """Column numbers of the non-blocked seats of a row, left to right (S5)."""
-    columns = []
-    for column in range(1, room.columns + 1):
-        if (row, column) not in blocked:
-            columns.append(column)
-    return columns
+def usable_columns_in_row(
+    room: Room, blocked: set[tuple[int, int]], row: int
+) -> list[int]:
+    """Return non-blocked column numbers in `row` from left to right (S5)."""
+    return [
+        column
+        for column in range(1, room.columns + 1)
+        if (row, column) not in blocked
+    ]
 
 
-def occupied_rows(start_row, count, gap=1):
-    """D4: the rows used when `count` rows are occupied from start_row with this gap.
+def occupied_rows(start_row: int, count: int, gap: int = 1) -> list[int]:
+    """Return occupied row indices starting at `start_row` with `gap` empty rows between (S4)."""
+    return [start_row + k * (gap + 1) for k in range(count)]
 
-    Example: start 1, count 2, gap 1 -> [1, 3]  (row 2 stays empty, S4).
+
+def pattern_positions(
+    room: Room, blocked: set[tuple[int, int]], start_row: int, gap: int = 1
+) -> list[int]:
+    """All occupied-row positions available from `start_row` under gap `gap` (S4).
+
+    Walks by `gap + 1`. Stops if a row is fully blocked (0 usable seats), because
+    a fully blocked row may never be occupied and skipping it would violate the
+    exact `gap` spacing between consecutive occupied rows.
     """
-    rows = []
-    for k in range(count):
-        rows.append(start_row + k * (gap + 1))
-    return rows
-
-
-def pattern_positions(room, blocked, start_row, gap=1):
-    """All occupied-row positions available from start_row (S4, D4).
-
-    We walk down the room in steps of gap+1. A fully blocked row cannot be an
-    occupied row, so the pattern stops there (the rows after it would no longer be
-    separated by exactly `gap` empty rows from the previous occupied row).
-    """
-    positions = []
+    positions: list[int] = []
     row = start_row
     while row <= room.rows:
         if usable_seats_in_row(room, blocked, row) == 0:
@@ -166,13 +278,11 @@ def pattern_positions(room, blocked, start_row, gap=1):
     return positions
 
 
-def row_patterns(room, blocked, gap=1):
-    """Every valid (start_row, occupied_count) for a room (S3, S4, D4).
-
-    Example: a 3-row room with gap 1 gives (1,1), (1,2), (2,1), (3,1); the largest
-    pattern occupies rows 1 and 3 only.
-    """
-    patterns = []
+def row_patterns(
+    room: Room, blocked: set[tuple[int, int]], gap: int = 1
+) -> list[tuple[int, int]]:
+    """Return every valid (start_row, occupied_count) pair for `room` (S3, S4)."""
+    patterns: list[tuple[int, int]] = []
     for start_row in range(1, room.rows + 1):
         positions = pattern_positions(room, blocked, start_row, gap)
         for count in range(1, len(positions) + 1):
@@ -180,16 +290,20 @@ def row_patterns(room, blocked, gap=1):
     return patterns
 
 
-def pattern_capacity(room, blocked, start_row, gap=1):
-    """Usable seats when every available position from start_row is occupied."""
-    total = 0
-    for row in pattern_positions(room, blocked, start_row, gap):
-        total += usable_seats_in_row(room, blocked, row)
-    return total
+def pattern_capacity(
+    room: Room, blocked: set[tuple[int, int]], start_row: int, gap: int = 1
+) -> int:
+    """Count total usable seats along `pattern_positions` starting at `start_row`."""
+    return sum(
+        usable_seats_in_row(room, blocked, row)
+        for row in pattern_positions(room, blocked, start_row, gap)
+    )
 
 
-def best_usable_seats(room, blocked, gap=1):
-    """D3: the most students this room can hold in one session under S2-S4."""
+def best_usable_seats(
+    room: Room, blocked: set[tuple[int, int]], gap: int = 1
+) -> int:
+    """Maximum students `room` can seat in one session under S2 and S4."""
     best = 0
     for start_row in range(1, room.rows + 1):
         seats = pattern_capacity(room, blocked, start_row, gap)
@@ -198,8 +312,8 @@ def best_usable_seats(room, blocked, gap=1):
     return best
 
 
-def is_accessible_room(room, buildings):
-    """S6: True if the room is on floor 0 of a building with a ramp AND medical help."""
+def is_accessible_room(room: Room, buildings: list[Building]) -> bool:
+    """S6: True iff `room` is on floor 0 of a building with both ramp and medical assistance."""
     if room.floor != 0:
         return False
     for building in buildings:
@@ -208,11 +322,8 @@ def is_accessible_room(room, buildings):
     return False
 
 
-def campus_capacity(inputs, gap=1):
-    """D3/T5: total seats and accessible seats of the campus for one session.
-
-    Output: dict with total_seats, accessible_seats, room_count.
-    """
+def campus_capacity(inputs: ExamInputs, gap: int = 1) -> dict[str, int]:
+    """Total usable seats, accessible seats, and room count across the campus."""
     total = 0
     accessible = 0
     for room in inputs.rooms:
@@ -221,9 +332,19 @@ def campus_capacity(inputs, gap=1):
         total += seats
         if is_accessible_room(room, inputs.buildings):
             accessible += seats
-    return {"total_seats": total, "accessible_seats": accessible, "room_count": len(inputs.rooms)}
+    return {
+        "total_seats": total,
+        "accessible_seats": accessible,
+        "room_count": len(inputs.rooms),
+    }
 
 
-def room_order_key(room):
-    """D12: the fixed room order, building then room, as case-insensitive text."""
-    return (room.building_id.casefold(), room.room_id.casefold())
+def room_order_key(room: Room) -> tuple[str, int, str, str, str]:
+    """S5 fixed room order: building_id, floor, room_id (case-insensitive text)."""
+    return (
+        room.building_id.casefold(),
+        int(room.floor),
+        room.room_id.casefold(),
+        room.building_id,
+        room.room_id,
+    )
