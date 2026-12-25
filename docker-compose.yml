@@ -1,0 +1,18 @@
+services:
+  smart-exam-planner:
+    build: .
+    image: smart-exam-planner:latest
+    ports:
+      - "8501:8501"
+    environment:
+      - MODE=local
+      - TIMEZONE=Asia/Karachi
+      - DB_PATH=/app/data/smart_exam_planner.db
+      - RUNS_DIR=/app/data/runs
+      - LOG_DIR=/app/data/logs
+    volumes:
+      - planner_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  planner_data:

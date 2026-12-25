@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.snapshots/
+.claude/
+.env
+smart_exam_planner.db*
+logs/
+runs/
+docs/screenshots/
