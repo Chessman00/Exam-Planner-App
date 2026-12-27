@@ -419,11 +419,58 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
 .sep-cal-table th {{ background: var(--sep-surface); color: var(--sep-text); font-weight: 700; }}
 .sep-chip {{
   display: inline-block;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 6px;
-  margin: 2px 3px 2px 0;
+  margin: 2px 4px 2px 0;
   font-size: 0.8125rem;
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}}
+
+/* Refined day-break banner for daily tables */
+.sep-day-banner {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  margin: 2px 0 10px 0;
+  background: var(--sep-surface);
+  color: var(--sep-text);
+  border: 1px solid var(--sep-border);
+  border-left: 4px solid var(--sep-primary);
+  border-radius: 8px;
+}}
+.sep-day-title {{
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--sep-text);
+}}
+.sep-day-meta {{
+  font-size: 0.8125rem;
+  color: var(--sep-muted);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.sep-slot-strip {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 12px 0;
+}}
+.sep-slot-pill {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--sep-surface);
+  color: var(--sep-text);
+  border: 1px solid var(--sep-border);
 }}
 
 /* Seating HTML/CSS room map */
@@ -432,8 +479,9 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
   color: var(--sep-text);
   border: 1px solid var(--sep-border);
   border-radius: var(--sep-radius);
-  padding: 16px;
+  padding: 18px;
   margin: 12px 0;
+  box-shadow: var(--sep-shadow);
   overflow-x: auto;
 }}
 .sep-front-bar {{
@@ -762,5 +810,19 @@ def build_room_seat_map_html(
         f'<tbody>{"".join(body_rows)}</tbody>'
         '</table>'
         f'<div class="sep-legend">{"".join(legend_items)}</div>'
+        '</div>'
+    )
+
+
+def build_day_banner_html(
+    day_title: str,
+    meta_text: str,
+    badge_html: str = "",
+) -> str:
+    """Return a refined HTML day-break banner with weekday title, counts, and status badge."""
+    return (
+        '<div class="sep-day-banner">'
+        f'<div class="sep-day-title">{html.escape(day_title)}</div>'
+        f'<div class="sep-day-meta"><span>{html.escape(meta_text)}</span>{badge_html}</div>'
         '</div>'
     )

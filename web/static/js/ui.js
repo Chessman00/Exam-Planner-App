@@ -1,0 +1,817 @@
+// Shared UI rendering utilities, modals, toasts, stepper, visualizations.
+
+import { apiJson, createInitialSeatingState, createInitialTimetableState, store } from './api.js';
+
+export function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function showToast(message, kind = 'info') {
+  const region = document.getElementById('toast-region');
+  if (!region) return;
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  el.textContent = message;
+  region.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3600);
+}
+
+export function confirmModal({ title, body, confirmLabel = 'Confirm', danger = false, onConfirm }) {
+  const backdrop = document.getElementById('modal-backdrop');
+  const titleEl = document.getElementById('modal-title');
+  const bodyEl = document.getElementById('modal-body');
+  const footerEl = document.getElementById('modal-footer');
+  const closeBtn = document.getElementById('modal-close-btn');
+
+  titleEl.textContent = title;
+  bodyEl.innerHTML = `<p>${esc(body)}</p>`;
+  footerEl.innerHTML = `
+    <button type="button" class="btn btn-secondary btn-sm" id="modal-cancel-action">Cancel</button>
+    <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-sm" id="modal-ok-action">${esc(confirmLabel)}</button>
+  `;
+
+  const close = () => {
+    backdrop.hidden = true;
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+
+  backdrop.hidden = false;
+  document.addEventListener('keydown', onKey);
+  closeBtn.onclick = close;
+  document.getElementById('modal-cancel-action').onclick = close;
+  document.getElementById('modal-ok-action').onclick = async () => {
+    close();
+    if (onConfirm) await onConfirm();
+  };
+}
+
+export function humanMethodName(code) {
+  const map = {
+    auto: 'Auto (best for dataset)',
+    plain: 'Plain backtracking',
+    mrv_fc: 'Backtracking with MRV + forward checking',
+    ga: 'Genetic algorithm',
+  };
+  return map[code] || String(code || '—');
+}
+
+export function humanOutcome(outcome) {
+  const map = {
+    verified: 'Verified plan',
+    success: 'Verified plan',
+    invalid_input: 'Invalid input — no search was run',
+    proven_infeasible: 'Proven infeasible — the full search found no valid plan',
+    infeasible: 'Proven infeasible — the full search found no valid plan',
+    search_limit: 'Search limit reached — no verified plan found in time',
+    limit_reached: 'Search limit reached — no verified plan found in time',
+    not_verified: 'Not verified — clashes remain',
+    failed: 'Job failed',
+  };
+  return map[outcome] || String(outcome || '—');
+}
+
+export function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  return `${(n / 1024).toFixed(1)} KB`;
+}
+
+export function datesBetween(startIso, endIso, includeWeekends) {
+  if (!startIso || !endIso || endIso < startIso) return [];
+  const results = [];
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+  let cur = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
+  while (cur <= end) {
+    const day = cur.getUTCDay(); // 0=Sun, 6=Sat
+    if (includeWeekends || (day !== 0 && day !== 6)) {
+      results.push(cur.toISOString().slice(0, 10));
+    }
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return results;
+}
+
+export function formatDateWithWeekday(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const weekday = dt.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+  const shortDay = dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  return { weekday, shortDay };
+}
+
+export function severityBadge(kind, code) {
+  const map = {
+    hard: { cls: 'badge-hard', icon: '&#9940;', text: 'Error' },
+    error: { cls: 'badge-hard', icon: '&#9940;', text: 'Error' },
+    soft: { cls: 'badge-soft', icon: '&#9888;', text: 'Warning' },
+    warning: { cls: 'badge-soft', icon: '&#9888;', text: 'Warning' },
+    info: { cls: 'badge-info', icon: '&#8505;', text: 'Info' },
+    ok: { cls: 'badge-ok', icon: '&#10003;', text: 'OK' },
+  };
+  const m = map[kind] || map.info;
+  return `<span class="badge ${m.cls}">${m.icon} ${esc(code || 'INFO')} ${m.text}</span>`;
+}
+
+export function renderStepper(currentStep, stepsMeta, validMap) {
+  const items = stepsMeta
+    .map((info, idx) => {
+      const num = idx + 1;
+      let cls = 'step-todo';
+      let symbol = String(num);
+      let stateText = 'Upcoming';
+      if (num < currentStep) {
+        cls = 'step-done';
+        symbol = '&#10003;';
+        stateText = 'Done';
+      } else if (num === currentStep) {
+        cls = 'step-current';
+        stateText = 'Current';
+      }
+      const canJump = num < currentStep || (validMap && validMap[num - 1] && num <= 6);
+      return `
+        <button type="button" class="step ${cls} ${canJump ? 'step-clickable' : ''}" data-step-jump="${num}" ${canJump ? '' : 'tabindex="-1"'}>
+          <span class="step-circle">${symbol}</span>
+          <span class="step-label">${esc(info.short)}</span>
+          <span class="step-state">${stateText}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="stepper-wrap">
+      <div class="stepper" role="list">${items}</div>
+      <div class="step-meta-row">
+        <span>Step ${currentStep} of ${stepsMeta.length}</span>
+        <span>${esc(stepsMeta[currentStep - 1].title)}</span>
+      </div>
+    </div>
+  `;
+}
+
+export function renderStepHeader(stepsMeta, stepNumber) {
+  const info = stepsMeta[stepNumber - 1];
+  return `
+    <div class="card">
+      <div>
+        <h2>Step ${stepNumber}. ${esc(info.title)}</h2>
+        <p class="page-header-subtitle">${esc(info.explain)}</p>
+      </div>
+      <details class="accordion">
+        <summary>What does this mean?</summary>
+        <div class="accordion-body">
+          <p>${esc(info.meaning)}</p>
+        </div>
+      </details>
+    </div>
+  `;
+}
+
+export function renderEmptySampleCard(btnId) {
+  const hint = store.bootstrap?.guide?.empty_state_hint || '';
+  const svg = store.bootstrap?.theme?.empty_state_svg || '';
+  return `
+    <div class="empty-state">
+      ${svg}
+      <p>${esc(hint)}</p>
+      <button type="button" class="btn btn-secondary btn-sm" id="${esc(btnId)}">Load sample data</button>
+    </div>
+  `;
+}
+
+export function renderErrorsTable(errors) {
+  if (!errors || !errors.length) return '';
+  const rows = errors
+    .map(
+      (e) => `
+      <tr>
+        <td><strong>${esc(e.file || '')}</strong></td>
+        <td>${esc(e.row ?? '')}</td>
+        <td>${esc(e.column || '')}</td>
+        <td>${esc(e.message || '')}</td>
+        <td>${esc(e.fix || '')}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  return `
+    <div class="alert alert-error">
+      <div>
+        <strong>No plan can be generated.</strong> Fix the CSV errors below and upload the corrected files.
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr><th>File</th><th>Row</th><th>Column</th><th>Problem</th><th>How to fix</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+export function renderCleaningFixesCard(changes, applyBtnId) {
+  if (!changes || !changes.length) return '';
+  const rows = changes
+    .map(
+      (c) => `
+      <tr>
+        <td><strong>${esc(c.file || '')}</strong></td>
+        <td>${esc(c.row ?? '')}</td>
+        <td>${esc(c.column || '')}</td>
+        <td><code>${esc(c.old ?? '')}</code></td>
+        <td><code>${esc(c.new ?? '')}</code></td>
+      </tr>
+    `
+    )
+    .join('');
+
+  return `
+    <div class="card">
+      <div class="card-header-row">
+        <div>
+          <h3>Formatting fixes suggested (${changes.length})</h3>
+          <p class="field-hint">Formatting only (trimming, casing, booleans, dates, times, dedupe). Originals are never overwritten.</p>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="${esc(applyBtnId)}">Apply fixes</button>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr><th>File</th><th>Row</th><th>Column</th><th>Original</th><th>Cleaned</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+export function renderReadinessList(items, ruleBreaks = []) {
+  const all = [
+    ...(items || []).map((i) => ({ kind: i.level || 'info', rule: i.rule || 'INFO', msg: i.message || '' })),
+    ...(ruleBreaks || []).map((b) => ({
+      kind: 'error',
+      rule: b.check_id || b.rule || 'T4',
+      msg: b.message || b.detail || '',
+    })),
+  ];
+  if (!all.length) return '';
+  return `
+    <div class="issue-list">
+      ${all
+        .map(
+          (item) => `
+        <div class="issue-line">
+          ${severityBadge(item.kind, item.rule)}
+          <span>${esc(item.msg)}</span>
+        </div>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+export function renderKpiCards(items) {
+  return `
+    <div class="kpi-grid">
+      ${items
+        .map(
+          ([label, val]) => `
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(label)}</div>
+          <div class="kpi-value">${esc(val)}</div>
+        </div>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+export function renderCalendarGrid(entries, colors) {
+  if (!entries || !entries.length) {
+    return '<p class="field-hint">No exams scheduled.</p>';
+  }
+  const dates = Array.from(new Set(entries.map((e) => e.date))).sort();
+  const sessMap = new Map();
+  for (const e of entries) {
+    const key = `${e.session_index}::${e.start}`;
+    if (!sessMap.has(key)) sessMap.set(key, { session_index: e.session_index, start: e.start });
+  }
+  const sessions = Array.from(sessMap.values()).sort(
+    (a, b) => a.session_index - b.session_index || a.start.localeCompare(b.start)
+  );
+
+  const head = ['<th>Session</th>', ...dates.map((d) => `<th>${esc(d)}</th>`)].join('');
+  const body = sessions
+    .map((s) => {
+      const label = s.session_index >= 0 ? `S${s.session_index + 1} · ${s.start}` : s.start;
+      const cells = dates
+        .map((day) => {
+          const matching = entries
+            .filter(
+              (e) =>
+                e.date === day && e.session_index === s.session_index && e.start === s.start
+            )
+            .sort((a, b) => a.course_code.localeCompare(b.course_code));
+          if (!matching.length) return '<td>&mdash;</td>';
+          const chips = matching
+            .map((e) => {
+              const c = colors[e.course_code] || {
+                bg: '#E69F00',
+                fg: '#000000',
+                border: '1px solid #0F172A',
+              };
+              return `<span class="course-chip" style="background:${c.bg};color:${c.fg};border:${c.border};" title="${esc(e.course_code)} (${e.student_count} students)">${esc(e.course_code)}</span>`;
+            })
+            .join('');
+          return `<td>${chips}</td>`;
+        })
+        .join('');
+      return `<tr><td><strong>${esc(label)}</strong></td>${cells}</tr>`;
+    })
+    .join('');
+
+  return `
+    <div class="table-scroll">
+      <table class="cal-table">
+        <thead><tr>${head}</tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, heading }) {
+  if (!roomMeta) return '<p class="field-hint">Select a room to preview its seat layout.</p>';
+
+  const seatsByPos = new Map();
+  for (const s of seats) {
+    seatsByPos.set(`${s.row}:${s.column}`, s);
+  }
+  const blockedSet = new Set(blockedPositions.map((b) => `${b.row}:${b.column}`));
+
+  const colHeads = [
+    '<th></th>',
+    ...Array.from({ length: roomMeta.columns }, (_, i) => `<th class="seat-axis-label">C${i + 1}</th>`),
+  ].join('');
+
+  const bodyRows = [];
+  for (let r = 1; r <= roomMeta.rows; r++) {
+    let rowHasStudent = false;
+    for (let c = 1; c <= roomMeta.columns; c++) {
+      if (seatsByPos.has(`${r}:${c}`)) {
+        rowHasStudent = true;
+        break;
+      }
+    }
+    const cells = [`<td class="seat-axis-label">R${r}</td>`];
+    for (let c = 1; c <= roomMeta.columns; c++) {
+      const k = `${r}:${c}`;
+      if (blockedSet.has(k)) {
+        cells.push(`<td class="seat-cell seat-blocked" title="R${r} C${c}: Blocked seat">X</td>`);
+      } else if (seatsByPos.has(k)) {
+        const seat = seatsByPos.get(k);
+        const st = colors[seat.course_code] || {
+          bg: '#E69F00',
+          fg: '#000000',
+          border: '1px solid #0F172A',
+        };
+        const tip = `R${r} C${c}: ${seat.roll_no} — ${seat.name} (${seat.course_code})`;
+        cells.push(
+          `<td class="seat-cell seat-cell-occupied" data-seat-info="${esc(tip)}" style="background:${st.bg};color:${st.fg};border:${st.border};" title="${esc(tip)}">${esc(seat.roll_no)}</td>`
+        );
+      } else {
+        const lbl = rowHasStudent ? '—' : 'empty';
+        cells.push(`<td class="seat-cell seat-empty" title="R${r} C${c}: Empty">${lbl}</td>`);
+      }
+    }
+    bodyRows.push(`<tr>${cells.join('')}</tr>`);
+  }
+
+  const legendItems = Object.entries(colors).map(
+    ([_code, info]) => `
+    <span class="legend-item">
+      <span class="legend-swatch" style="background:${info.bg};border:${info.border};"></span>
+      ${esc(info.legend_label)}
+    </span>
+  `
+  );
+  legendItems.push(
+    `<span class="legend-item"><span class="legend-swatch seat-blocked"></span>Blocked (X)</span>`,
+    `<span class="legend-item"><span class="legend-swatch seat-empty"></span>Empty row / unused</span>`
+  );
+
+  return `
+    <div class="room-map-card">
+      <div class="card-header-row">
+        <strong>${esc(heading)}</strong>
+        <span class="field-hint" id="seat-inspect-hint">Click or hover a seat to inspect student details</span>
+      </div>
+      <div class="front-bar">FRONT</div>
+      <div style="overflow-x:auto;">
+        <table class="seat-table">
+          <thead><tr>${colHeads}</tr></thead>
+          <tbody>${bodyRows.join('')}</tbody>
+        </table>
+      </div>
+      <div class="seat-legend">${legendItems.join('')}</div>
+    </div>
+  `;
+}
+
+export function renderNavButtons(stepKey, isValid, lastStep = 7) {
+  const step = Number(store[stepKey].step);
+  return `
+    <div class="wizard-nav">
+      <div>
+        ${step > 1 ? `<button type="button" class="btn btn-secondary" id="wizard-back-btn">&larr; Back</button>` : ''}
+      </div>
+      <div>
+        ${
+          step < lastStep
+            ? `<button type="button" class="btn btn-primary" id="wizard-next-btn" ${isValid ? '' : 'disabled'}>Next &rarr;</button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
+export async function loadSampleDataIntoStore() {
+  const data = await apiJson('/api/sample');
+  const { inputs, settings, readiness, session_preview } = data;
+
+  store.handoffTimetable = null;
+  store.handoffInputs = null;
+
+  store.tt = createInitialTimetableState();
+  store.tt.dates = [...settings.dates];
+  store.tt.dayStart = settings.day_start;
+  store.tt.dayEnd = settings.day_end;
+  store.tt.waitMinutes = Number(settings.wait_minutes);
+  store.tt.alpha = Number(settings.alpha);
+  store.tt.beta = Number(settings.beta);
+  store.tt.gap = Number(settings.gap);
+  store.tt.maxCoursesPerRoom = Number(settings.max_courses_per_room);
+  store.tt.courses = inputs.courses.map((c) => ({
+    course_code: c.course_code,
+    duration_minutes: Number(c.duration_minutes),
+  }));
+  store.tt.sessionPreview = session_preview || null;
+  store.tt.inputs = inputs;
+  for (let s = 1; s <= 5; s++) store.tt.valid[s] = true;
+  store.tt.readiness = readiness;
+
+  store.se = createInitialSeatingState();
+  store.se.campus = {
+    buildings: inputs.buildings,
+    rooms: inputs.rooms,
+    blocked: inputs.blocked,
+  };
+  store.se.people = {
+    students: inputs.students,
+    attendance: inputs.attendance,
+  };
+  store.se.gap = Number(settings.gap);
+  store.se.maxCoursesPerRoom = Number(settings.max_courses_per_room);
+  store.se.valid[2] = true;
+  store.se.valid[3] = true;
+  store.se.valid[4] = true;
+
+  store.sampleLoaded = true;
+  store.pendingFiles = {};
+  window.dispatchEvent(new CustomEvent('sep:status-update'));
+  showToast('Sample data loaded into both tools.', 'ok');
+  return data;
+}
+
+export function renderNumberStepper({ id, value, min = 0, max = null, step = 1, required = false }) {
+  const minAttr = min !== null && min !== undefined ? `min="${min}"` : '';
+  const maxAttr = max !== null && max !== undefined ? `max="${max}"` : '';
+  const reqAttr = required ? 'required' : '';
+  return `
+    <div class="num-stepper" data-stepper-for="${esc(id)}">
+      <button type="button" class="num-step-btn" data-step-dir="-1" aria-label="Decrease value">&minus;</button>
+      <input class="input num-step-input" type="number" id="${esc(id)}" ${minAttr} ${maxAttr} step="${step}" value="${Number(value)}" ${reqAttr}>
+      <button type="button" class="num-step-btn" data-step-dir="1" aria-label="Increase value">+</button>
+    </div>
+  `;
+}
+
+export function initNumberSteppers(container) {
+  container.querySelectorAll('.num-stepper').forEach((wrap) => {
+    const input = wrap.querySelector('input[type="number"]');
+    const decBtn = wrap.querySelector('[data-step-dir="-1"]');
+    const incBtn = wrap.querySelector('[data-step-dir="1"]');
+    if (!input || !decBtn || !incBtn) return;
+
+    const min = input.min !== '' ? Number(input.min) : -Infinity;
+    const max = input.max !== '' ? Number(input.max) : Infinity;
+    const step = input.step && input.step !== 'any' ? Number(input.step) : 1;
+
+    const syncButtons = () => {
+      const val = Number(input.value || 0);
+      decBtn.disabled = val <= min;
+      incBtn.disabled = val >= max;
+    };
+
+    const adjust = (dir) => {
+      const current = input.value === '' ? (Number.isFinite(min) ? min : 0) : Number(input.value);
+      let next = current + dir * step;
+      // Avoid floating-point artifacts like 1.5000000000000002
+      next = Math.round(next * 1000) / 1000;
+      if (Number.isFinite(min)) next = Math.max(min, next);
+      if (Number.isFinite(max)) next = Math.min(max, next);
+      input.value = String(next);
+      syncButtons();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    decBtn.addEventListener('click', () => adjust(-1));
+    incBtn.addEventListener('click', () => adjust(1));
+    input.addEventListener('input', syncButtons);
+    syncButtons();
+  });
+}
+
+function _uploadSvgIcon() {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
+}
+
+export function getDropzoneFiles(id) {
+  return store.pendingFiles[id] || [];
+}
+
+export function clearDropzones(ids) {
+  for (const id of ids) {
+    delete store.pendingFiles[id];
+  }
+}
+
+function _parseAttCode(filename) {
+  const lower = String(filename || '').toLowerCase();
+  if (lower.startsWith('attendance_') && lower.endsWith('.csv') && filename.length > 15) {
+    return filename.slice('attendance_'.length, -'.csv'.length).trim().toUpperCase();
+  }
+  return null;
+}
+
+export function renderDropzone({
+  id,
+  label,
+  accept = '.csv',
+  multiple = false,
+  required = true,
+  templateHref = '',
+  templateName = '',
+  hint = '',
+  loadedText = '',
+  expectedCodes = null,
+  loadedCodes = null,
+}) {
+  const files = getDropzoneFiles(id);
+  const tagText = required ? 'Required' : 'Optional';
+  const tplLink = templateHref
+    ? `<a class="dz-tpl-link" href="${esc(templateHref)}" download="${esc(templateName)}">Download template</a>`
+    : '';
+
+  const chipsHtml = files.length
+    ? files
+        .map(
+          (f, idx) => `
+        <span class="file-chip">
+          <span>${esc(f.name)} &middot; ${formatBytes(f.size)}</span>
+          <button type="button" class="file-chip-remove" data-dz-remove="${idx}" aria-label="Remove ${esc(f.name)}">&times;</button>
+        </span>
+      `
+        )
+        .join('')
+    : loadedText
+    ? `<span class="file-chip file-chip-loaded">&#10003; ${esc(loadedText)}</span>`
+    : '';
+
+  let expectedHtml = '';
+  if (expectedCodes && expectedCodes.length) {
+    const matched = new Set();
+    if (files.length) {
+      for (const f of files) {
+        const c = _parseAttCode(f.name);
+        if (c) matched.add(c);
+      }
+    } else if (loadedCodes) {
+      for (const c of loadedCodes) matched.add(String(c).toUpperCase());
+    }
+    const pills = expectedCodes
+      .map((code) => {
+        const ok = matched.has(String(code).toUpperCase());
+        return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? '&#10003; ' : ''}${esc(code)}</span>`;
+      })
+      .join('');
+    expectedHtml = `
+      <div class="dz-expected-wrap">
+        <span class="dz-expected-title">Expected attendance files (${matched.size}/${expectedCodes.length}):</span>
+        <div class="dz-expected-list">${pills}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="dz-field" data-dz-id="${esc(id)}" data-dz-accept="${esc(accept)}" data-dz-multiple="${multiple ? '1' : '0'}" data-dz-expected="${esc(JSON.stringify(expectedCodes || []))}" data-dz-loaded-codes="${esc(JSON.stringify(loadedCodes || []))}" data-dz-loaded-text="${esc(loadedText)}">
+      <div class="dz-label-row">
+        <label class="dz-label-main" for="${esc(id)}">
+          <span>${esc(label)}</span>
+          <span class="dz-tag">${tagText}</span>
+        </label>
+        ${tplLink}
+      </div>
+      <div class="dz-box ${files.length || loadedText ? 'dz-has-files' : ''}" tabindex="0" role="button" aria-label="Upload ${esc(label)}">
+        <input class="dz-input" type="file" id="${esc(id)}" accept="${esc(accept)}" ${multiple ? 'multiple' : ''}>
+        <div class="dz-main">
+          <span class="dz-icon">${_uploadSvgIcon()}</span>
+          <div class="dz-copy">
+            <div class="dz-title">${multiple ? 'Drop CSV files here or browse' : 'Drop file here or browse'}</div>
+            <div class="dz-sub">${esc(hint || accept)}</div>
+          </div>
+          <span class="btn btn-secondary btn-sm dz-pick-btn">${multiple ? 'Choose files' : 'Choose file'}</span>
+        </div>
+        ${chipsHtml ? `<div class="dz-chips">${chipsHtml}</div>` : '<div class="dz-chips" hidden></div>'}
+        ${expectedHtml}
+      </div>
+    </div>
+  `;
+}
+
+export function initDropzones(container) {
+  container.querySelectorAll('.dz-field').forEach((field) => {
+    const id = field.getAttribute('data-dz-id');
+    const acceptExts = (field.getAttribute('data-dz-accept') || '.csv')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const multiple = field.getAttribute('data-dz-multiple') === '1';
+    const expectedCodes = JSON.parse(field.getAttribute('data-dz-expected') || '[]');
+    const loadedCodes = JSON.parse(field.getAttribute('data-dz-loaded-codes') || '[]');
+    const loadedText = field.getAttribute('data-dz-loaded-text') || '';
+
+    const box = field.querySelector('.dz-box');
+    const input = field.querySelector('.dz-input');
+    const chipsBox = field.querySelector('.dz-chips');
+    const expectedList = field.querySelector('.dz-expected-list');
+    const expectedTitle = field.querySelector('.dz-expected-title');
+    if (!box || !input || !chipsBox) return;
+
+    const refreshView = () => {
+      const files = getDropzoneFiles(id);
+      box.classList.toggle('dz-has-files', files.length > 0 || Boolean(loadedText));
+      if (files.length) {
+        chipsBox.hidden = false;
+        chipsBox.innerHTML = files
+          .map(
+            (f, idx) => `
+          <span class="file-chip">
+            <span>${esc(f.name)} &middot; ${formatBytes(f.size)}</span>
+            <button type="button" class="file-chip-remove" data-dz-remove="${idx}" aria-label="Remove ${esc(f.name)}">&times;</button>
+          </span>
+        `
+          )
+          .join('');
+      } else if (loadedText) {
+        chipsBox.hidden = false;
+        chipsBox.innerHTML = `<span class="file-chip file-chip-loaded">&#10003; ${esc(loadedText)}</span>`;
+      } else {
+        chipsBox.hidden = true;
+        chipsBox.innerHTML = '';
+      }
+
+      if (expectedCodes.length && expectedList && expectedTitle) {
+        const matched = new Set();
+        if (files.length) {
+          for (const f of files) {
+            const c = _parseAttCode(f.name);
+            if (c) matched.add(c);
+          }
+        } else {
+          for (const c of loadedCodes) matched.add(String(c).toUpperCase());
+        }
+        expectedTitle.textContent = `Expected attendance files (${matched.size}/${expectedCodes.length}):`;
+        expectedList.innerHTML = expectedCodes
+          .map((code) => {
+            const ok = matched.has(String(code).toUpperCase());
+            return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? '&#10003; ' : ''}${esc(code)}</span>`;
+          })
+          .join('');
+      }
+
+      chipsBox.querySelectorAll('[data-dz-remove]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const idx = Number(btn.getAttribute('data-dz-remove'));
+          const cur = [...getDropzoneFiles(id)];
+          cur.splice(idx, 1);
+          store.pendingFiles[id] = cur;
+          refreshView();
+        });
+      });
+    };
+
+    const addFiles = (incoming) => {
+      const valid = [];
+      for (const f of Array.from(incoming || [])) {
+        const lower = f.name.toLowerCase();
+        if (acceptExts.length && !acceptExts.some((ext) => lower.endsWith(ext))) {
+          showToast(`Unsupported file type: ${f.name} (expected ${acceptExts.join(', ')})`, 'warn');
+          continue;
+        }
+        valid.push(f);
+      }
+      if (!valid.length) return;
+      if (multiple) {
+        const byName = new Map(getDropzoneFiles(id).map((f) => [f.name, f]));
+        for (const f of valid) byName.set(f.name, f);
+        store.pendingFiles[id] = Array.from(byName.values());
+      } else {
+        store.pendingFiles[id] = [valid[0]];
+      }
+      refreshView();
+    };
+
+    box.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-dz-remove]')) return;
+      input.click();
+    });
+
+    box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        input.click();
+      }
+    });
+
+    input.addEventListener('change', () => {
+      if (input.files && input.files.length) {
+        addFiles(input.files);
+      }
+      input.value = '';
+    });
+
+    box.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      box.classList.add('dz-dragover');
+    });
+
+    box.addEventListener('dragleave', (ev) => {
+      if (!box.contains(ev.relatedTarget)) {
+        box.classList.remove('dz-dragover');
+      }
+    });
+
+    box.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      box.classList.remove('dz-dragover');
+      if (ev.dataTransfer?.files?.length) {
+        addFiles(ev.dataTransfer.files);
+      }
+    });
+
+    refreshView();
+  });
+}
+
+export function promptLoadSample(onLoaded) {
+  const hasData = store.sampleLoaded || store.tt.inputs !== null || store.se.campus !== null;
+  const run = async () => {
+    try {
+      await loadSampleDataIntoStore();
+      if (onLoaded) onLoaded();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+  if (hasData) {
+    confirmModal({
+      title: 'Confirm: Load sample data',
+      body: 'Loading sample data will replace any current inputs and results in both tools. Continue?',
+      confirmLabel: 'Yes, load sample data',
+      onConfirm: run,
+    });
+  } else {
+    run();
+  }
+}

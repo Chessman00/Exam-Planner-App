@@ -280,3 +280,37 @@ def test_pair_lead_order_ga():
     result = seating_ga.solve_ga(inputs, timetable, gap=1, time_limit_seconds=30)
     assert result.outcome == "verified", result.violations
     assert violations_of(inputs, timetable, result.plan) == []
+
+
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_overlapping_staggered_exams_s1_verified(method, solver, inputs):
+    """S1: staggered overlapping exams (09:00-11:00 and 10:00-11:30) merge into one
+    session starting at 09:00 and pass both solver and independent verifier."""
+    from datetime import date, time
+    from core.models import TimetableEntry
+    big = big_campus_inputs(inputs)
+    day = date(2027, 1, 11)
+    # C2 (students 001, 002, 007, 008) and C3 (003, 006, 009, 010) are disjoint.
+    timetable = [
+        TimetableEntry("C2", day, 0, time(9, 0), time(11, 0), 4),
+        TimetableEntry("C3", day, 1, time(10, 0), time(11, 30), 4),
+    ]
+    plan = run(solver, big, timetable)
+    assert violations_of(big, timetable, plan) == []
+    assert {item.start for item in plan} == {time(9, 0)}
+
+
+def test_overlapping_staggered_exams_s1_verified_ga(inputs):
+    """S1: seating GA also verifies staggered overlapping exams."""
+    from datetime import date, time
+    from core import seating_ga
+    from core.models import TimetableEntry
+    big = big_campus_inputs(inputs)
+    day = date(2027, 1, 11)
+    timetable = [
+        TimetableEntry("C2", day, 0, time(9, 0), time(11, 0), 4),
+        TimetableEntry("C3", day, 1, time(10, 0), time(11, 30), 4),
+    ]
+    result = seating_ga.solve_ga(big, timetable, gap=1, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    assert violations_of(big, timetable, result.plan) == []

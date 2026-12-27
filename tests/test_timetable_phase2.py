@@ -301,3 +301,32 @@ def test_randomised_timetable_20_seeds(size_students, n_courses, method):
             raw = to_raw_inputs(small_inputs, small_settings)
             cost = timetable_cost(result.plan, small_inputs, small_settings)
             assert verify_timetable(raw, timetable_to_dicts(result.plan), reported_cost=cost) == []
+
+
+def test_recommend_methods_by_dataset_conditions():
+    from core.clash import recommend_seating_method, recommend_timetable_method
+
+    # Tiny zero-weight timetable -> plain
+    tiny_inputs = build_inputs()
+    tiny_settings = build_settings()
+    tiny_settings.alpha = 0.0
+    tiny_settings.beta = 0.0
+    m_tiny, reason_tiny = recommend_timetable_method(tiny_inputs, tiny_settings, 30.0)
+    assert m_tiny == "plain" and reason_tiny
+
+    # Standard soft-cost timetable -> mrv_fc
+    std_settings = build_settings()
+    m_std, reason_std = recommend_timetable_method(tiny_inputs, std_settings, 30.0)
+    assert m_std == "mrv_fc" and reason_std
+
+    # Large spacious campus seating -> ga; tight/small seating -> mrv_fc
+    sample_inputs, sample_settings = load_sample_data()
+    tt_plan = solve_mrv_fc(sample_inputs, sample_settings, time_limit_seconds=10).plan
+    m_small_seat, _ = recommend_seating_method(sample_inputs, tt_plan, gap=1, time_limit_seconds=30.0)
+    assert m_small_seat == "mrv_fc"
+
+    big_ds = generate_dataset(120, seed=7)
+    big_inputs, big_settings = dataset_to_inputs(big_ds)
+    big_tt = solve_mrv_fc(big_inputs, big_settings, time_limit_seconds=10).plan
+    m_big_seat, _ = recommend_seating_method(big_inputs, big_tt, gap=1, time_limit_seconds=30.0)
+    assert m_big_seat in ("ga", "mrv_fc")

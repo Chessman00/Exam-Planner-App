@@ -678,3 +678,88 @@ def seating_capacity_messages(inputs, timetable, gap, max_courses_per_room=2):
                 % (label, flagged_courses, accessible_rooms,
                    max_courses_per_room * accessible_rooms, max_courses_per_room))))
     return items
+
+
+# ===========================================================================
+# Automatic solver selection based on dataset & constraint conditions
+# ===========================================================================
+
+def recommend_timetable_method(inputs, settings, time_limit_seconds=60.0):
+    """Pick the best timetable solver ('plain', 'mrv_fc', or 'ga') and explain why.
+
+    Based on benchmark behaviour and CSP properties:
+      - Tiny instances with zero soft-cost weights -> 'plain' (instant first solution).
+      - Very large loose timetables (>60 courses, >=2.5x slot slack, >=20 s) -> 'ga'.
+      - Standard, tight, or soft-cost-optimised schedules -> 'mrv_fc' (100% benchmark
+        success up to 500+ students, branch-and-bound T5 optimization, and sound
+        infeasibility detection).
+    """
+    ctx = build_context(inputs, settings)
+    n_courses = len(ctx["courses"])
+    n_students = len(inputs.students)
+    n_slots = len(ctx["slots"])
+
+    if n_courses <= 6 and n_students <= 40 and float(settings.alpha) == 0.0 and float(settings.beta) == 0.0:
+        return (
+            "plain",
+            f"Small schedule ({n_courses} courses, {n_students} students) with zero penalty weights — plain backtracking finds a valid timetable immediately.",
+        )
+    if n_courses > 60 and float(time_limit_seconds) >= 20.0 and n_slots >= 2.5 * max(1, n_courses):
+        return (
+            "ga",
+            f"Large, loosely constrained schedule ({n_courses} courses across {n_slots} slots) — Genetic Algorithm explores global layouts effectively within {int(time_limit_seconds)} s.",
+        )
+    return (
+        "mrv_fc",
+        f"Best fit for {n_courses} courses and {n_students} students — MRV + forward checking achieves 100% benchmark success, minimizes exam days/close exams (T5), and detects infeasibility.",
+    )
+
+
+def recommend_seating_method(
+    inputs, timetable, gap=1, max_courses_per_room=2, time_limit_seconds=60.0
+):
+    """Pick the best seating solver ('mrv_fc' or 'ga') and explain why.
+
+    Based on benchmark behaviour:
+      - Large campuses (>=100 students, >=8 rooms, <=85% peak utilisation, >=15 s)
+        -> 'ga' (packs students into fewer rooms with higher seat utilisation).
+      - Tight capacities, small campuses, or short time budgets -> 'mrv_fc'
+        (sub-second 100% success up to 500+ students and exact infeasibility proof).
+    """
+    capacity = campus_capacity(inputs, gap=gap)
+    flagged_rolls = {s.roll_no for s in inputs.students if s.requires_accessible_ground_floor}
+    sessions = seating_sessions(timetable)
+    max_ratio = 0.0
+    max_flag_ratio = 0.0
+    for info in sessions.values():
+        enrolled = set()
+        for code in info["courses"]:
+            enrolled.update(inputs.attendance.get(code, []))
+        total_s = len(enrolled)
+        flag_s = len(enrolled & flagged_rolls)
+        if capacity["total_seats"] > 0:
+            max_ratio = max(max_ratio, total_s / capacity["total_seats"])
+        elif total_s > 0:
+            max_ratio = 1.0
+        if capacity["accessible_seats"] > 0:
+            max_flag_ratio = max(max_flag_ratio, flag_s / capacity["accessible_seats"])
+        elif flag_s > 0:
+            max_flag_ratio = 1.0
+
+    n_students = len(inputs.students)
+    n_rooms = len(inputs.rooms)
+    if (
+        n_students >= 100
+        and n_rooms >= 8
+        and float(time_limit_seconds) >= 15.0
+        and max_ratio <= 0.85
+        and max_flag_ratio <= 0.85
+    ):
+        return (
+            "ga",
+            f"Large campus ({n_students} students, {n_rooms} rooms, peak {max_ratio * 100:.0f}% full) — Genetic Algorithm packs students into fewer rooms with higher utilisation.",
+        )
+    return (
+        "mrv_fc",
+        f"Best fit for {n_students} students across {len(sessions)} session(s) — MRV + forward checking solves in sub-second time and handles tight or accessible rooms reliably.",
+    )

@@ -20,6 +20,9 @@ se_seed                  int, GA seed.
 se_readiness             dict {"items": list}, informational readiness checks.
 se_active_run_id         str | None, currently polled/displayed queued run_id.
 se_result                SolverResult | None, latest verified seating result.
+se_original_assignments  list[SeatAssignment] | None, pre-edit baseline for Reset.
+se_edited_keys           set[tuple[str, str, str, str]], manually edited seat keys.
+se_editor_rev            int, revision counter for resetting day-editor keys.
 se_worker_id             str, worker that completed the run.
 Shared: sample_loaded, handoff_timetable, handoff_inputs.
 """
@@ -27,6 +30,7 @@ Shared: sample_loaded, handoff_timetable, handoff_inputs.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import html
 from datetime import date
 from typing import Any
@@ -37,11 +41,10 @@ from cloud import jobs
 from cloud.interfaces import OUTCOME_SUCCESS, STATUS_DONE, STATUS_FAILED, STATUS_PENDING, STATUS_RUNNING
 from core import theme, user_guide
 from ui_components import (
-    build_room_schedule_df,
     build_seating_inputs,
-    build_student_seats_df,
     confirm_load_sample_dialog,
     confirm_start_over_dialog,
+    detect_manual_seating_edits,
     downloads_card,
     empty_state_card,
     ensure_services,
@@ -54,12 +57,14 @@ from ui_components import (
     render_status_bar,
     render_stepper,
     reset_seating_results,
+    room_schedule_frames_by_day,
     sessions_of,
     show_errors,
     show_help_example,
     show_looks_good,
     show_readiness,
     step_intro,
+    student_seats_frames_by_day,
     uploads_to_attendance,
 )
 
@@ -67,6 +72,7 @@ STEPS = user_guide.SEATING_STEPS
 HELP = user_guide.HELP
 MSG = user_guide.MSG
 METHODS = {
+    "Auto (best for dataset)": "auto",
     "Plain backtracking": "plain",
     "MRV + forward checking": "mrv_fc",
     "Genetic algorithm": "ga",
@@ -90,12 +96,15 @@ def init_state() -> None:
         "se_errors": [],
         "se_gap": 1,
         "se_max_courses_per_room": 2,
-        "se_method_label": "MRV + forward checking",
+        "se_method_label": "Auto (best for dataset)",
         "se_limit": 60,
         "se_seed": 42,
         "se_readiness": {},
         "se_active_run_id": None,
         "se_result": None,
+        "se_original_assignments": None,
+        "se_edited_keys": set(),
+        "se_editor_rev": 0,
         "se_worker_id": "local-worker",
         "sample_loaded": False,
         "handoff_timetable": None,
@@ -179,6 +188,9 @@ def _restore_from_query_param() -> None:
         seats = jobs.deserialize_seating(snap["plan"])
         if snap.get("timetable"):
             state["se_run_timetable"] = jobs.deserialize_timetable(snap["timetable"])
+        state["se_original_assignments"] = [dataclasses.replace(s) for s in seats]
+        state["se_edited_keys"] = set()
+        state["se_editor_rev"] = int(state.get("se_editor_rev", 0)) + 1
         state["se_result"] = jobs.make_solver_result(
             "verified",
             job["method"],
@@ -322,13 +334,22 @@ def _store_campus_frames(frames: dict[str, Any]) -> None:
 def step_campus() -> None:
     if state["se_campus"] is None and not state["sample_loaded"]:
         _sample_shortcut("se_sample_2")
+    st.caption("1. Download blank templates below · 2. Fill them in Excel and save as CSV · 3. Upload below.")
     _template_row(["buildings.csv", "rooms.csv", "blocked.csv"])
     with st.form("se_form_campus"):
-        b_file = st.file_uploader("buildings.csv", type="csv", help=HELP["buildings_file"][0])
+        b_file = st.file_uploader(
+            "Campus buildings (buildings.csv)", type="csv", help=HELP["buildings_file"][0]
+        )
         show_help_example("buildings_file")
-        r_file = st.file_uploader("rooms.csv", type="csv", help=HELP["rooms_file"][0])
+        r_file = st.file_uploader(
+            "Exam rooms (rooms.csv)", type="csv", help=HELP["rooms_file"][0]
+        )
         show_help_example("rooms_file")
-        bl_file = st.file_uploader("blocked.csv (optional)", type="csv", help=HELP["blocked_file"][0])
+        bl_file = st.file_uploader(
+            "Unavailable or broken seats — optional (blocked.csv)",
+            type="csv",
+            help=HELP["blocked_file"][0],
+        )
         show_help_example("blocked_file")
         submitted = st.form_submit_button("Check campus files", type="primary")
     if submitted:
@@ -400,10 +421,15 @@ def step_students() -> None:
         st.caption(MSG["se_need_files"] + ", ".join(f"attendance_{c}.csv" for c in codes))
     _template_row(["students.csv", "attendance_<course_code>.csv"])
     with st.form("se_form_students"):
-        s_file = st.file_uploader("students.csv", type="csv", help=HELP["students_file"][0])
+        s_file = st.file_uploader(
+            "Student list (students.csv)", type="csv", help=HELP["students_file"][0]
+        )
         show_help_example("students_file")
         att_files = st.file_uploader(
-            "Attendance files", type="csv", accept_multiple_files=True, help=HELP["attendance_files"][0]
+            "Class attendance lists (one file per course: attendance_<course>.csv)",
+            type="csv",
+            accept_multiple_files=True,
+            help=HELP["attendance_files"][0],
         )
         show_help_example("attendance_files")
         submitted = st.form_submit_button("Check files", type="primary")
@@ -480,34 +506,40 @@ def step_settings() -> None:
             help=HELP["max_courses_per_room"][0],
         )
         c2.caption(HELP["max_courses_per_room"][1])
-        method = st.radio(
-            "Method",
-            list(METHODS),
-            index=list(METHODS).index(state["se_method_label"]),
-            key="se_method_setting",
-            help=HELP["method"][0],
-        )
-        show_help_example("method")
-        l_col, r_col = st.columns(2)
-        limit = l_col.number_input(
-            "Time limit (seconds)",
-            min_value=5,
-            max_value=600,
-            value=max(5, min(600, int(state["se_limit"]))),
-            step=5,
-            key="se_time_limit_setting",
-            help=HELP["time_limit"][0],
-        )
-        l_col.caption(HELP["time_limit"][1])
-        seed = r_col.number_input(
-            "GA seed",
-            min_value=0,
-            value=int(state["se_seed"]),
-            step=1,
-            key="se_seed_setting",
-            help=HELP["seed"][0],
-        )
-        r_col.caption(HELP["seed"][1])
+        with st.expander("Advanced: solver & timing options (optional)", expanded=False):
+            current_method = (
+                state["se_method_label"]
+                if state["se_method_label"] in METHODS
+                else "Auto (best for dataset)"
+            )
+            method = st.radio(
+                "Method",
+                list(METHODS),
+                index=list(METHODS).index(current_method),
+                key="se_method_setting",
+                help=HELP["method"][0],
+            )
+            show_help_example("method")
+            l_col, r_col = st.columns(2)
+            limit = l_col.number_input(
+                "Time limit (seconds)",
+                min_value=5,
+                max_value=600,
+                value=max(5, min(600, int(state["se_limit"]))),
+                step=5,
+                key="se_time_limit_setting",
+                help=HELP["time_limit"][0],
+            )
+            l_col.caption(HELP["time_limit"][1])
+            seed = r_col.number_input(
+                "GA seed",
+                min_value=0,
+                value=int(state["se_seed"]),
+                step=1,
+                key="se_seed_setting",
+                help=HELP["seed"][0],
+            )
+            r_col.caption(HELP["seed"][1])
         submitted = st.form_submit_button("Save settings", type="primary")
     if submitted:
         changed = int(gap) != int(state["se_gap"]) or int(max_c) != int(state["se_max_courses_per_room"])
@@ -609,6 +641,9 @@ def _render_seating_job_panel(run_id: str) -> None:
                 seats = jobs.deserialize_seating(snap["plan"])
                 if snap.get("timetable"):
                     state["se_run_timetable"] = jobs.deserialize_timetable(snap["timetable"])
+                state["se_original_assignments"] = [dataclasses.replace(s) for s in seats]
+                state["se_edited_keys"] = set()
+                state["se_editor_rev"] = int(state.get("se_editor_rev", 0)) + 1
                 state["se_result"] = jobs.make_solver_result(
                     "verified",
                     job["method"],
@@ -652,25 +687,44 @@ def step_generate() -> None:
     st.write(
         f"Empty-row gap: **{state['se_gap']}** · Max courses/room: **{state['se_max_courses_per_room']}**"
     )
+    if state["se_inputs"] is not None and state["se_run_timetable"]:
+        rec_code, rec_reason = jobs.recommend_seating_method(
+            state["se_inputs"],
+            state["se_run_timetable"],
+            gap=int(state["se_gap"]),
+            max_courses_per_room=int(state["se_max_courses_per_room"]),
+            time_limit_seconds=float(state["se_limit"]),
+        )
+        st.info(
+            f"**Auto solver:** {jobs.human_method_name(rec_code)} — {rec_reason}",
+            icon=":material/auto_awesome:",
+        )
+
     with st.form("se_form_generate"):
-        method_label = st.radio(
-            "Method",
-            list(METHODS),
-            index=list(METHODS).index(state["se_method_label"]),
-            key="se_method",
-            help=HELP["method"][0],
-        )
-        show_help_example("method")
-        limit = st.number_input(
-            "Time limit (seconds)",
-            min_value=5,
-            max_value=600,
-            value=max(5, min(600, int(state["se_limit"]))),
-            step=5,
-            key="se_time_limit",
-            help=HELP["time_limit"][0],
-        )
-        show_help_example("time_limit")
+        with st.expander("Advanced options (solver & time limit)", expanded=False):
+            current_method = (
+                state["se_method_label"]
+                if state["se_method_label"] in METHODS
+                else "Auto (best for dataset)"
+            )
+            method_label = st.radio(
+                "Method",
+                list(METHODS),
+                index=list(METHODS).index(current_method),
+                key="se_method",
+                help=HELP["method"][0],
+            )
+            show_help_example("method")
+            limit = st.number_input(
+                "Time limit (seconds)",
+                min_value=5,
+                max_value=600,
+                value=max(5, min(600, int(state["se_limit"]))),
+                step=5,
+                key="se_time_limit",
+                help=HELP["time_limit"][0],
+            )
+            show_help_example("time_limit")
         submitted = st.form_submit_button(
             btn_label, type="primary", disabled=active_busy, help=btn_help
         )
@@ -710,6 +764,16 @@ def step_generate() -> None:
 def step_review() -> None:
     result, timetable, inputs = state["se_result"], state["se_run_timetable"], state["se_inputs"]
     assignments = result.plan or []
+    violations = jobs.verify_seating_assignments(
+        inputs,
+        timetable,
+        assignments,
+        gap=int(state["se_gap"]),
+        max_courses_per_room=int(state["se_max_courses_per_room"]),
+    )
+    clean = not violations
+    valid[7] = clean
+
     sessions_count = len(sessions_of(timetable))
     rooms_used = len({(s.building_id, s.room_id) for s in assignments})
     total_seats = sum(r.rows * r.columns for r in inputs.rooms) if inputs else 0
@@ -723,21 +787,33 @@ def step_review() -> None:
         ("Students seated", str(len({s.roll_no for s in assignments}))),
     ]
     st.markdown(theme.build_kpi_cards_html(kpis), unsafe_allow_html=True)
-    st.success(MSG["se_verified"] % sessions_count)
+
+    if clean:
+        st.success(MSG["se_verified"] % sessions_count)
+    else:
+        st.error(f"Not verified: {len(violations)} seating rule violation(s) found after manual edits.")
+        for viol in violations[:6]:
+            rule = str(viol.get("rule") or viol.get("check_id") or "S2")
+            detail = str(viol.get("message") or viol.get("detail") or viol)
+            st.markdown(
+                theme.severity_badge("hard", rule) + " " + html.escape(detail),
+                unsafe_allow_html=True,
+            )
 
     with st.container(border=True):
         st.markdown("**What happened**")
         st.write(
             f"Method: {jobs.human_method_name(result.method)} · Time: {result.duration_seconds:.2f} s · "
-            f"Outcome: Verified · Worker: {state.get('se_worker_id') or 'local-worker'}."
+            f"Outcome: {'Verified' if clean else 'Not verified'} · Worker: {state.get('se_worker_id') or 'local-worker'}."
         )
         st.write(MSG["se_what_happened"] % (len({s.roll_no for s in assignments}), sessions_count))
 
-    # Room seat map viewer
+    # Room seat map viewer (reacts live to manual edits)
     st.markdown(f"#### {MSG['se_by_day']}")
     session_keys = sorted({(s.date, s.start) for s in assignments})
     if session_keys and inputs is not None:
-        picked_sess = st.selectbox(
+        s_col, r_col = st.columns(2)
+        picked_sess = s_col.selectbox(
             "Session",
             session_keys,
             format_func=lambda pair: f"{pair[0].isoformat()} · {pair[1].strftime('%H:%M')}",
@@ -745,7 +821,7 @@ def step_review() -> None:
         )
         sess_seats = [s for s in assignments if (s.date, s.start) == picked_sess]
         room_keys = sorted({(s.building_id, s.room_id) for s in sess_seats})
-        picked_room = st.selectbox(
+        picked_room = r_col.selectbox(
             "Room",
             room_keys,
             format_func=lambda pair: f"{pair[0]}-{pair[1]}",
@@ -769,26 +845,158 @@ def step_review() -> None:
             unsafe_allow_html=True,
         )
 
-    # Room schedule & Student seats tables (matching the Excel sheets)
+    # Day-broken Room schedule & editable Student seats tables
     left_tab, right_tab = st.tabs(["Room schedule", "Student seats"])
     with left_tab:
-        st.dataframe(build_room_schedule_df(timetable, assignments), hide_index=True, width="stretch")
-    with right_tab:
-        st.dataframe(build_student_seats_df(timetable, assignments), hide_index=True, width="stretch")
+        st.caption("Broken by exam day. Automatically reflects any manual seat adjustments.")
+        for day, day_df in room_schedule_frames_by_day(timetable, assignments):
+            total_day = int(day_df["Students seated"].sum())
+            with st.container(border=True):
+                st.markdown(
+                    theme.build_day_banner_html(
+                        f"{day.isoformat()} ({day.strftime('%A')})",
+                        f"{len(day_df)} room block(s) · {total_day} student seatings",
+                    ),
+                    unsafe_allow_html=True,
+                )
+                st.dataframe(
+                    day_df,
+                    hide_index=True,
+                    width="stretch",
+                    height="content",
+                    alt=f"Room schedule for {day.isoformat()}",
+                )
 
-    # Verified download only: seating_YYYY-MM-DD.xlsx
-    run_date = date.today().isoformat()
-    xlsx_bytes = jobs.export_seating_xlsx(timetable, assignments)
-    downloads_card(
-        [
-            (
-                "Seating (Excel)",
-                f"seating_{run_date}.xlsx",
-                xlsx_bytes,
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-        ]
-    )
+    with right_tab:
+        hdr_l, hdr_r = st.columns([3, 1], vertical_alignment="bottom")
+        hdr_l.caption(
+            "Broken by exam day. Edit Room, Row, or Seat to adjust placements — seat maps, checks, and exports update automatically."
+        )
+        edited_keys: set[tuple[str, str, str, str]] = set(state.get("se_edited_keys") or set())
+        if edited_keys and state.get("se_original_assignments"):
+            if hdr_r.button("Reset edits", key="se_reset_edits", width="stretch"):
+                restored_seats = [
+                    dataclasses.replace(s) for s in state["se_original_assignments"]
+                ]
+                state["se_result"] = dataclasses.replace(result, plan=restored_seats)
+                state["se_edited_keys"] = set()
+                state["se_editor_rev"] = int(state.get("se_editor_rev", 0)) + 1
+                st.rerun()
+
+        room_lookup = {
+            f"{r.building_id}-{r.room_id}": (r.building_id, r.room_id)
+            for r in sorted(inputs.rooms, key=lambda rm: (rm.building_id.casefold(), rm.floor, rm.room_id.casefold()))
+        }
+        room_options = list(room_lookup.keys())
+        max_rows = max((int(r.rows) for r in inputs.rooms), default=1)
+        max_cols = max((int(r.columns) for r in inputs.rooms), default=1)
+        rev = int(state.get("se_editor_rev", 0))
+        pending_seat_edits: list[tuple[date, str, str, str, str, str, int, int]] = []
+
+        for day, day_df in student_seats_frames_by_day(timetable, assignments, edited_keys):
+            day_edited = bool(day_df["Edited"].any()) if not day_df.empty else False
+            badge = ""
+            if not clean:
+                badge = theme.severity_badge("hard", "Check")
+            elif day_edited:
+                badge = theme.severity_badge("soft", "Edited")
+            with st.container(border=True):
+                st.markdown(
+                    theme.build_day_banner_html(
+                        f"{day.isoformat()} ({day.strftime('%A')})",
+                        f"{len(day_df)} student seat(s)",
+                        badge,
+                    ),
+                    unsafe_allow_html=True,
+                )
+                edited_df = st.data_editor(
+                    day_df,
+                    key=f"se_day_editor_{day.isoformat()}_{rev}",
+                    hide_index=True,
+                    width="stretch",
+                    height="content",
+                    disabled=["Roll No", "Name", "Course", "Start", "End", "Edited"],
+                    column_config={
+                        "Room": st.column_config.SelectboxColumn(
+                            "Room",
+                            options=room_options,
+                            required=True,
+                            help="Assign student to another campus room.",
+                        ),
+                        "Row": st.column_config.NumberColumn(
+                            "Row", min_value=1, max_value=max_rows, step=1, required=True
+                        ),
+                        "Seat": st.column_config.NumberColumn(
+                            "Seat", min_value=1, max_value=max_cols, step=1, required=True
+                        ),
+                        "Edited": st.column_config.CheckboxColumn("Edited"),
+                    },
+                    alt=f"Editable student seating table for {day.isoformat()}",
+                )
+                pending_seat_edits.extend(
+                    detect_manual_seating_edits(day, day_df, edited_df, room_lookup)
+                )
+
+        if pending_seat_edits:
+            if state.get("se_original_assignments") is None:
+                state["se_original_assignments"] = [dataclasses.replace(s) for s in assignments]
+            edit_map = {
+                (d, start_s, course, roll): (b_id, r_id, row_i, col_i)
+                for d, start_s, course, roll, b_id, r_id, row_i, col_i in pending_seat_edits
+            }
+            new_seats = []
+            for seat in assignments:
+                k = (seat.date, seat.start.strftime("%H:%M"), str(seat.course_code), str(seat.roll_no))
+                if k in edit_map:
+                    b_id, r_id, row_i, col_i = edit_map[k]
+                    new_seats.append(
+                        dataclasses.replace(
+                            seat,
+                            building_id=b_id,
+                            room_id=r_id,
+                            row=int(row_i),
+                            column=int(col_i),
+                        )
+                    )
+                    edited_keys.add(
+                        (seat.date.isoformat(), seat.start.strftime("%H:%M"), str(seat.course_code), str(seat.roll_no))
+                    )
+                else:
+                    new_seats.append(seat)
+            state["se_result"] = dataclasses.replace(result, plan=new_seats)
+            state["se_edited_keys"] = edited_keys
+            state["se_editor_rev"] = rev + 1
+            st.rerun()
+
+    # Verified downloads only: seating_YYYY-MM-DD.xlsx and seating_YYYY-MM-DD.pdf
+    if clean:
+        run_date = date.today().isoformat()
+        xlsx_bytes = jobs.export_seating_xlsx(timetable, assignments)
+        pdf_bytes = jobs.export_seating_pdf(
+            timetable,
+            assignments,
+            inputs,
+            method=jobs.human_method_name(result.method),
+            duration_seconds=result.duration_seconds,
+        )
+        downloads_card(
+            [
+                (
+                    "Seating (Excel)",
+                    f"seating_{run_date}.xlsx",
+                    xlsx_bytes,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                ),
+                (
+                    "Seating Visual Report (PDF)",
+                    f"seating_{run_date}.pdf",
+                    pdf_bytes,
+                    "application/pdf",
+                ),
+            ]
+        )
+    else:
+        st.info(user_guide.NOT_VERIFIED_NOTE)
 
 
 # ---------------------------------------------------------------------------

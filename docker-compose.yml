@@ -3,9 +3,10 @@ services:
     build: .
     image: smart-exam-planner:latest
     ports:
-      - "8501:8501"
+      - "8000:8000"
     environment:
       - MODE=local
+      - PUBLIC_DEMO=true
       - TIMEZONE=Asia/Karachi
       - DB_PATH=/app/data/smart_exam_planner.db
       - RUNS_DIR=/app/data/runs

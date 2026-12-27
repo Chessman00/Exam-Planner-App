@@ -258,3 +258,166 @@ def test_run_report_failed_run_says_reason_not_passed(outcome):
     text = run_report_txt(result, "Timetable Scheduler", 0, 0)
     assert "Reason" in text
     assert "passed" not in text.lower()
+
+
+def test_seating_xlsx_formula_injection_stored_as_string():
+    from datetime import date, time
+    from core.models import SeatAssignment, TimetableEntry
+
+    day = date(2026, 1, 12)
+    start = time(9, 0)
+    timetable = [TimetableEntry("=C1", day, 0, start, time(11, 0), 4)]
+    seating = [
+        SeatAssignment(day, start, "=C1", "+B1", "-R1", 1, 1, "=001", "=CMD()"),
+        SeatAssignment(day, start, "=C1", "+B1", "-R1", 1, 2, "+002", "+SUM(1,2)"),
+        SeatAssignment(day, start, "=C1", "+B1", "-R1", 1, 3, "-003", "-1+1"),
+        SeatAssignment(day, start, "=C1", "+B1", "-R1", 1, 4, "@004", "@RISK"),
+    ]
+    wb = load_workbook(io.BytesIO(seating_xlsx(timetable, seating)))
+    sheet = wb[day.isoformat()]
+    found_names = {}
+    found_rolls = {}
+    for row in sheet.iter_rows(min_row=2):
+        roll_cell = row[4]
+        name_cell = row[5]
+        if isinstance(name_cell.value, str) and name_cell.value.startswith(("=", "+", "-", "@")):
+            found_names[name_cell.value] = (name_cell.data_type, name_cell.number_format)
+        if isinstance(roll_cell.value, str) and roll_cell.value.startswith(("=", "+", "-", "@")):
+            found_rolls[roll_cell.value] = (roll_cell.data_type, roll_cell.number_format)
+    assert found_names == {
+        "=CMD()": ("s", "@"),
+        "+SUM(1,2)": ("s", "@"),
+        "-1+1": ("s", "@"),
+        "@RISK": ("s", "@"),
+    }
+    assert found_rolls == {
+        "=001": ("s", "@"),
+        "+002": ("s", "@"),
+        "-003": ("s", "@"),
+        "@004": ("s", "@"),
+    }
+
+
+def test_timetable_pdf_builds_valid_multipage_pdf(plans):
+    from datetime import date, time, timedelta
+    from core.models import TimetableEntry
+    from core.pdf_export import timetable_pdf
+
+    timetable = plans[0].plan
+    pdf_bytes = timetable_pdf(
+        timetable,
+        skipped=[],
+        method="MRV + forward checking",
+        duration_seconds=0.42,
+    )
+    assert isinstance(pdf_bytes, bytes)
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 5000
+    assert b"/Type /Page" in pdf_bytes
+
+    # Empty timetable still produces a valid PDF
+    empty_pdf = timetable_pdf([])
+    assert empty_pdf.startswith(b"%PDF-")
+
+    # >7 dates wraps cleanly into multiple calendar grid pages
+    many = [
+        TimetableEntry(
+            f"C{i+1:02d}",
+            date(2027, 1, 11) + timedelta(days=i),
+            0,
+            time(9, 0),
+            time(11, 0),
+            20,
+            pinned=(i == 0),
+        )
+        for i in range(9)
+    ]
+    many_pdf = timetable_pdf(many)
+    assert many_pdf.startswith(b"%PDF-")
+
+
+def test_seating_pdf_builds_valid_multipage_pdf(plans):
+    from core.pdf_export import seating_pdf
+
+    timetable, seating, inputs = plans[0].plan, plans[1].plan, plans[2]
+    pdf_bytes = seating_pdf(
+        timetable,
+        seating,
+        inputs,
+        method="MRV + forward checking",
+        duration_seconds=0.15,
+    )
+    assert isinstance(pdf_bytes, bytes)
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 5000
+    assert b"/Type /Page" in pdf_bytes
+
+    # Empty seating still produces a valid PDF
+    empty_pdf = seating_pdf(timetable, [], inputs)
+    assert empty_pdf.startswith(b"%PDF-")
+
+
+def test_timetable_schedule_xlsx_single_sheet_day_broken(plans):
+    from datetime import date, time
+    from core.excel_export import timetable_schedule_xlsx
+    from core.models import TimetableEntry
+
+    timetable = plans[0].plan
+    wb = load_workbook(io.BytesIO(timetable_schedule_xlsx(timetable, skipped=[])))
+    assert wb.sheetnames == ["Schedule"]
+    sheet = wb["Schedule"]
+    text = " ".join(str(v) for v in all_cell_values_of(sheet))
+    for entry in timetable:
+        assert entry.date.isoformat() in text
+        assert entry.course_code in text
+    assert "Date" in text and "Moved by you" in text
+
+    # Formula-injection prefixes in course_code are still stored safely as text
+    tricky = [TimetableEntry("=CMD()", date(2027, 1, 11), 0, time(9, 0), time(11, 0), 10, pinned=True)]
+    wb2 = load_workbook(io.BytesIO(timetable_schedule_xlsx(tricky)))
+    s2 = wb2["Schedule"]
+    found = [
+        (row[4].value, row[4].data_type, row[4].number_format)
+        for row in s2.iter_rows(min_row=4)
+        if row[4].value == "=CMD()"
+    ]
+    assert found == [("=CMD()", "s", "@")]
+
+
+def test_timetable_schedule_xlsx_reupload_roundtrip(plans):
+    from core.excel_export import timetable_schedule_xlsx
+    from core.validate_input import validate_timetable_upload
+
+    timetable = plans[0].plan
+    data = timetable_schedule_xlsx(timetable, skipped=[])
+    parsed, errors = validate_timetable_upload(io.BytesIO(data), "timetable_schedule.xlsx", None)
+    assert errors == []
+    assert parsed is not None
+    expected = {(e.course_code, e.date, e.start, e.end) for e in timetable}
+    got = {(e.course_code, e.date, e.start, e.end) for e in parsed}
+    assert got == expected
+
+
+def test_pdf_reports_omit_method_and_solve_time(plans, monkeypatch):
+    from matplotlib.axes import Axes
+    from core.pdf_export import seating_pdf, timetable_pdf
+
+    recorded: list[str] = []
+    orig_text = Axes.text
+
+    def spy_text(self, x, y, s, *args, **kwargs):
+        recorded.append(str(s))
+        return orig_text(self, x, y, s, *args, **kwargs)
+
+    monkeypatch.setattr(Axes, "text", spy_text)
+
+    tt, seats, inputs = plans[0].plan, plans[1].plan, plans[2]
+    tt_pdf = timetable_pdf(tt, method="MRV + forward checking", duration_seconds=1.23)
+    se_pdf = seating_pdf(tt, seats, inputs, method="MRV + forward checking", duration_seconds=1.23)
+    assert tt_pdf.startswith(b"%PDF-")
+    assert se_pdf.startswith(b"%PDF-")
+
+    joined = "\n".join(recorded)
+    assert "Method:" not in joined
+    assert "Solve time:" not in joined
+    assert "Backtracking" not in joined

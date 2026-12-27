@@ -11,7 +11,7 @@ import base64
 import dataclasses
 import html
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -351,6 +351,33 @@ def timetable_frame(timetable: list[Any]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def timetable_frames_by_day(timetable: list[Any]) -> list[tuple[date, pd.DataFrame]]:
+    """Split a timetable into one DataFrame per distinct sorted exam day."""
+    days = sorted({e.date for e in timetable})
+    grouped: list[tuple[date, pd.DataFrame]] = []
+    for day in days:
+        day_entries = [e for e in timetable if e.date == day]
+        grouped.append((day, timetable_frame(day_entries)))
+    return grouped
+
+
+def detect_manual_timetable_edits(
+    original_df: pd.DataFrame, edited_df: pd.DataFrame
+) -> list[tuple[str, date, int]]:
+    """Return ``[(course_code, new_date, new_session_index), ...]`` for edited rows."""
+    moves: list[tuple[str, date, int]] = []
+    for idx in range(min(len(original_df), len(edited_df))):
+        orig = original_df.iloc[idx]
+        curr = edited_df.iloc[idx]
+        orig_date = str(orig["Date"]).strip()
+        curr_date = str(curr["Date"]).strip()
+        orig_sess = int(orig["Session"])
+        curr_sess = int(curr["Session"])
+        if curr_date != orig_date or curr_sess != orig_sess:
+            moves.append((str(orig["Course"]), date.fromisoformat(curr_date), curr_sess - 1))
+    return moves
+
+
 def build_room_schedule_df(timetable: list[Any], assignments: list[Any]) -> pd.DataFrame:
     """Build the 'Room schedule' table matching the Excel sheet specification."""
     end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in timetable}
@@ -378,6 +405,18 @@ def build_room_schedule_df(timetable: list[Any], assignments: list[Any]) -> pd.D
     return pd.DataFrame(rows)
 
 
+def room_schedule_frames_by_day(
+    timetable: list[Any], assignments: list[Any]
+) -> list[tuple[date, pd.DataFrame]]:
+    """Split the Room schedule table into one DataFrame per distinct sorted exam day."""
+    days = sorted({s.date for s in assignments})
+    grouped: list[tuple[date, pd.DataFrame]] = []
+    for day in days:
+        day_seats = [s for s in assignments if s.date == day]
+        grouped.append((day, build_room_schedule_df(timetable, day_seats)))
+    return grouped
+
+
 def build_student_seats_df(timetable: list[Any], assignments: list[Any]) -> pd.DataFrame:
     """Build the 'Student seats' table (natural roll order, zero accessibility data)."""
     end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in timetable}
@@ -403,12 +442,84 @@ def build_student_seats_df(timetable: list[Any], assignments: list[Any]) -> pd.D
     return pd.DataFrame(rows)
 
 
+def student_seats_frames_by_day(
+    timetable: list[Any],
+    assignments: list[Any],
+    edited_keys: Optional[set[tuple[str, str, str, str]]] = None,
+) -> list[tuple[date, pd.DataFrame]]:
+    """Split Student seats into editable per-day DataFrames (one per distinct date)."""
+    end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in timetable}
+    edited_set = edited_keys or set()
+    days = sorted({s.date for s in assignments})
+    grouped: list[tuple[date, pd.DataFrame]] = []
+    for day in days:
+        day_seats = sorted(
+            (s for s in assignments if s.date == day),
+            key=lambda s: (natural_roll_key(s.roll_no), s.start, s.course_code),
+        )
+        rows = [
+            {
+                "Roll No": str(s.roll_no),
+                "Name": str(s.name),
+                "Course": str(s.course_code),
+                "Start": format_time(s.start),
+                "End": end_by_exam.get((day, s.start, s.course_code), format_time(s.start)),
+                "Room": f"{s.building_id}-{s.room_id}",
+                "Row": int(s.row),
+                "Seat": int(s.column),
+                "Edited": (day.isoformat(), format_time(s.start), str(s.course_code), str(s.roll_no))
+                in edited_set,
+            }
+            for s in day_seats
+        ]
+        grouped.append((day, pd.DataFrame(rows)))
+    return grouped
+
+
+def detect_manual_seating_edits(
+    day: date,
+    original_df: pd.DataFrame,
+    edited_df: pd.DataFrame,
+    room_lookup: dict[str, tuple[str, str]],
+) -> list[tuple[date, str, str, str, str, str, int, int]]:
+    """Return ``[(day, start_str, course, roll, b_id, r_id, row, col), ...]`` for edited rows."""
+    changes: list[tuple[date, str, str, str, str, str, int, int]] = []
+    for idx in range(min(len(original_df), len(edited_df))):
+        orig = original_df.iloc[idx]
+        curr = edited_df.iloc[idx]
+        orig_room = str(orig["Room"]).strip()
+        curr_room = str(curr["Room"]).strip()
+        orig_row = int(orig["Row"])
+        curr_row = int(curr["Row"])
+        orig_col = int(orig["Seat"])
+        curr_col = int(curr["Seat"])
+        if curr_room != orig_room or curr_row != orig_row or curr_col != orig_col:
+            if curr_room not in room_lookup:
+                continue
+            b_id, r_id = room_lookup[curr_room]
+            changes.append(
+                (
+                    day,
+                    str(orig["Start"]),
+                    str(orig["Course"]),
+                    str(orig["Roll No"]),
+                    b_id,
+                    r_id,
+                    curr_row,
+                    curr_col,
+                )
+            )
+    return changes
+
+
 def reset_timetable_results() -> None:
     """Clear generated timetable results and withdraw Seating handoff."""
     st.session_state["handoff_timetable"] = None
     st.session_state["handoff_inputs"] = None
     st.session_state["tt_result"] = None
     st.session_state["tt_timetable"] = None
+    st.session_state["tt_original_timetable"] = None
+    st.session_state["tt_editor_rev"] = int(st.session_state.get("tt_editor_rev", 0)) + 1
     st.session_state["tt_clashes"] = []
     st.session_state["tt_skipped"] = []
     st.session_state["tt_fixed_count"] = 0
@@ -422,6 +533,9 @@ def reset_timetable_results() -> None:
 def reset_seating_results() -> None:
     """Clear generated seating plan results."""
     st.session_state["se_result"] = None
+    st.session_state["se_original_assignments"] = None
+    st.session_state["se_edited_keys"] = set()
+    st.session_state["se_editor_rev"] = int(st.session_state.get("se_editor_rev", 0)) + 1
     st.session_state["se_active_run_id"] = None
     if "se_valid" in st.session_state:
         st.session_state["se_valid"][6] = False

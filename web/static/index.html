@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Exam Planner</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile top bar -->
+    <header class="mobile-topbar">
+      <button type="button" class="icon-btn" id="menu-toggle-btn" aria-label="Open navigation menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <span class="mobile-brand">Smart Exam Planner</span>
+      <button type="button" class="icon-btn theme-toggle-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
+        <span class="theme-icon"></span>
+      </button>
+    </header>
+
+    <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">SEP</div>
+          <div>
+            <div class="brand-title">Smart Exam Planner</div>
+            <div class="brand-sub">CSP Scheduler &amp; Seating</div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn sidebar-close-btn" id="sidebar-close-btn" aria-label="Close navigation menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <a href="#home" class="nav-link" data-route="home">
+          <span class="nav-icon" aria-hidden="true">&#8962;</span>
+          <span>Home</span>
+        </a>
+        <a href="#timetable" class="nav-link" data-route="timetable">
+          <span class="nav-icon" aria-hidden="true">&#128197;</span>
+          <span>Timetable Scheduler</span>
+        </a>
+        <a href="#seating" class="nav-link" data-route="seating">
+          <span class="nav-icon" aria-hidden="true">&#129681;</span>
+          <span>Seating Arrangement</span>
+        </a>
+        <a href="#history" class="nav-link" data-route="history">
+          <span class="nav-icon" aria-hidden="true">&#128339;</span>
+          <span>Run History</span>
+        </a>
+        <a href="#status" class="nav-link" data-route="status">
+          <span class="nav-icon" aria-hidden="true">&#128202;</span>
+          <span>System Status</span>
+        </a>
+        <a href="#guide" class="nav-link" data-route="guide">
+          <span class="nav-icon" aria-hidden="true">&#128214;</span>
+          <span>User Guide</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-section">
+        <button type="button" class="btn btn-secondary btn-sm btn-block" id="sidebar-sample-btn">
+          Load Sample Data
+        </button>
+      </div>
+
+      <div class="sidebar-glossary">
+        <details class="glossary-accordion">
+          <summary>Help — Glossary</summary>
+          <div class="glossary-list" id="sidebar-glossary-list"></div>
+        </details>
+      </div>
+
+      <div class="sidebar-footer">
+        <button type="button" class="btn btn-ghost btn-sm btn-block theme-toggle-btn" id="desktop-theme-btn">
+          <span class="theme-icon"></span>
+          <span class="theme-label">Switch theme</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content" id="main-content">
+      <div class="page-container">
+        <!-- Contextual Status Bar (shown only when worker unhealthy, job active, or sample loaded) -->
+        <section class="status-bar" id="status-bar" role="status" aria-live="polite" hidden>
+          <div class="status-bar-group">
+            <a href="#status" class="pill pill-danger pill-clickable" id="status-worker-pill" hidden></a>
+            <span class="pill pill-info" id="status-run-pill" hidden></span>
+          </div>
+          <div class="status-bar-group">
+            <span class="pill pill-accent" id="status-sample-pill" hidden>&#10003; Sample Data Loaded</span>
+          </div>
+        </section>
+
+        <!-- Dynamic Route Outlet -->
+        <div id="app-view">
+          <div class="loading-card">Loading Smart Exam Planner…</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Confirmation / Info Modal -->
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <h3 id="modal-title">Confirm action</h3>
+        <button type="button" class="icon-btn" id="modal-close-btn" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

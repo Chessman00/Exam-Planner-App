@@ -33,6 +33,7 @@ from core import clash as core_clash
 from core import clean_input as core_clean
 from core import excel_export as core_excel
 from core import generator as core_generator
+from core import pdf_export as core_pdf
 from core import scheduler_backtracking as core_tt_bt
 from core import scheduler_ga as core_tt_ga
 from core import seating_backtracking as core_seat_bt
@@ -306,18 +307,32 @@ def execute_job_payload(
     if outcome == OUTCOME_SUCCESS and result.plan is not None:
         if tool == TOOL_TIMETABLE:
             xlsx_name = f"timetable_{run_date}.xlsx"
+            schedule_xlsx_name = f"timetable_schedule_{run_date}.xlsx"
             csv_name = f"timetable_{run_date}.csv"
+            pdf_name = f"timetable_{run_date}.pdf"
             storage.save_file(run_id, xlsx_name, core_excel.timetable_xlsx(result.plan))
+            storage.save_file(
+                run_id, schedule_xlsx_name, core_excel.timetable_schedule_xlsx(result.plan)
+            )
             storage.save_file(run_id, csv_name, core_excel.timetable_csv(result.plan))
+            storage.save_file(
+                run_id,
+                pdf_name,
+                core_pdf.timetable_pdf(
+                    result.plan,
+                    method=core_excel.human_method_name(result.method),
+                    duration_seconds=result.duration_seconds,
+                ),
+            )
             snapshot = {
                 "tool": TOOL_TIMETABLE,
                 "run_date": run_date,
                 "plan": serialize_timetable(result.plan),
                 "stats": result.stats,
-                "output_files": [xlsx_name, csv_name],
+                "output_files": [schedule_xlsx_name, xlsx_name, csv_name, pdf_name],
             }
             storage.save_file(run_id, "plan.json", json.dumps(snapshot).encode("utf-8"))
-            output_files = [xlsx_name, csv_name]
+            output_files = [schedule_xlsx_name, xlsx_name, csv_name, pdf_name]
         else:
             timetable = deserialize_timetable(payload["timetable"])
             xlsx_name = f"seating_{run_date}.xlsx"
@@ -435,10 +450,15 @@ def submit_timetable_job(
     logger: JobLogger = svc["logger"]
 
     run_id = _new_run_id(TOOL_TIMETABLE, cfg.timezone)
+    resolved_method = (
+        core_clash.recommend_timetable_method(inputs, settings, time_limit_seconds)[0]
+        if method == "auto"
+        else method
+    )
     serialized_settings = serialize_settings(settings)
     payload = {
         "tool": TOOL_TIMETABLE,
-        "method": method,
+        "method": resolved_method,
         "seed": int(seed),
         "time_limit_seconds": float(time_limit_seconds),
         "settings": serialized_settings,
@@ -448,7 +468,7 @@ def submit_timetable_job(
         {
             "run_id": run_id,
             "tool": TOOL_TIMETABLE,
-            "method": method,
+            "method": resolved_method,
             "settings": serialized_settings,
             "seed": int(seed),
         }
@@ -463,7 +483,7 @@ def submit_timetable_job(
             "rooms": len(inputs.rooms),
         },
         tool=TOOL_TIMETABLE,
-        method=method,
+        method=resolved_method,
         seed=int(seed),
     )
     return run_id
@@ -487,6 +507,17 @@ def submit_seating_job(
     logger: JobLogger = svc["logger"]
 
     run_id = _new_run_id(TOOL_SEATING, cfg.timezone)
+    resolved_method = (
+        core_clash.recommend_seating_method(
+            inputs,
+            timetable,
+            gap=gap,
+            max_courses_per_room=max_courses_per_room,
+            time_limit_seconds=time_limit_seconds,
+        )[0]
+        if method == "auto"
+        else method
+    )
     job_settings = {
         "gap": int(gap),
         "max_courses_per_room": int(max_courses_per_room),
@@ -494,7 +525,7 @@ def submit_seating_job(
     }
     payload = {
         "tool": TOOL_SEATING,
-        "method": method,
+        "method": resolved_method,
         "seed": int(seed),
         "time_limit_seconds": float(time_limit_seconds),
         "gap": int(gap),
@@ -507,7 +538,7 @@ def submit_seating_job(
         {
             "run_id": run_id,
             "tool": TOOL_SEATING,
-            "method": method,
+            "method": resolved_method,
             "settings": job_settings,
             "seed": int(seed),
         }
@@ -522,7 +553,7 @@ def submit_seating_job(
             "rooms": len(inputs.rooms),
         },
         tool=TOOL_SEATING,
-        method=method,
+        method=resolved_method,
         seed=int(seed),
     )
     return run_id
@@ -645,19 +676,25 @@ get_csv_templates = core_validate.csv_templates
 find_timetable_clashes = core_clash.find_clashes
 apply_clash_choice = core_clash.apply_choice
 check_seating_readiness = core_clash.seating_readiness
+recommend_timetable_method = core_clash.recommend_timetable_method
+recommend_seating_method = core_clash.recommend_seating_method
 compute_all_sessions = core_sessions.all_sessions
 compute_overlapping_sessions = core_sessions.group_overlapping_sessions
 sessions_per_day = core_sessions.sessions_per_day
 session_times = core_sessions.session_times
 session_start = core_sessions.session_start
 session_index_for_start = core_sessions.session_index_for_start
+exam_end = core_sessions.exam_end
 longest_duration = core_sessions.longest_duration
 generate_sample_dataset = core_generator.generate_dataset
 load_sample_data = core_generator.load_sample_data
 dataset_to_inputs = core_generator.dataset_to_inputs
 export_timetable_xlsx = core_excel.timetable_xlsx
+export_timetable_schedule_xlsx = core_excel.timetable_schedule_xlsx
 export_timetable_csv = core_excel.timetable_csv
+export_timetable_pdf = core_pdf.timetable_pdf
 export_seating_xlsx = core_excel.seating_xlsx
+export_seating_pdf = core_pdf.seating_pdf
 human_method_name = core_excel.human_method_name
 human_outcome = core_excel.human_outcome
 make_timetable_settings = TimetableSettings
@@ -690,6 +727,26 @@ def verify_uploaded_seating_timetable(
     from core.verifier import verify_timetable
 
     return verify_timetable(to_raw_inputs(inputs, None), timetable_to_dicts(timetable), ())
+
+
+def verify_seating_assignments(
+    inputs: ExamInputs,
+    timetable: list[TimetableEntry],
+    assignments: list[Any],
+    gap: int = 1,
+    max_courses_per_room: int = 2,
+) -> list[dict[str, Any]]:
+    """Verify seating assignments through the independent verifier (in-process)."""
+    from core.models import seating_to_dicts, timetable_to_dicts, to_raw_inputs
+    from core.verifier import verify_seating
+
+    return verify_seating(
+        to_raw_inputs(inputs, None),
+        timetable_to_dicts(timetable),
+        seating_to_dicts(assignments),
+        gap=int(gap),
+        max_courses_per_room=int(max_courses_per_room),
+    )
 
 
 def check_timetable_readiness(

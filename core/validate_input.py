@@ -1217,14 +1217,78 @@ def _read_timetable_upload_xlsx(
     for sheet in workbook.worksheets:
         if sheet.title.lower() == "summary":
             continue
-        # Sheet name should be YYYY-MM-DD
-        day = parse_date_text(sheet.title)
-        if day is None:
-            continue
-
         rows = list(sheet.iter_rows(values_only=True))
         if not rows:
             continue
+
+        # Support both per-day tabs (YYYY-MM-DD) and unified "Schedule" sheet (Date, Start, End, Course).
+        fixed_day = parse_date_text(sheet.title)
+        if fixed_day is None:
+            col_map: Optional[dict[str, int]] = None
+            for row_idx, row in enumerate(rows, start=1):
+                cells = [str(c).strip() if c is not None else "" for c in row]
+                lowered = {c.lower(): i for i, c in enumerate(cells) if c}
+                if {"date", "course", "start"}.issubset(lowered):
+                    col_map = lowered
+                    continue
+                if col_map is None:
+                    continue
+                date_col = col_map["date"]
+                course_col = col_map["course"]
+                start_col = col_map["start"]
+                end_col = col_map.get("end")
+
+                raw_date = row[date_col] if date_col < len(row) else None
+                raw_code = row[course_col] if course_col < len(row) else None
+                raw_start = row[start_col] if start_col < len(row) else None
+                raw_end = row[end_col] if end_col is not None and end_col < len(row) else None
+
+                if raw_date is None or raw_code is None or raw_start is None:
+                    continue
+                if isinstance(raw_date, datetime):
+                    row_day: Optional[date] = raw_date.date()
+                elif isinstance(raw_date, date):
+                    row_day = raw_date
+                else:
+                    row_day = parse_date_text(str(raw_date).strip()[:10])
+                if row_day is None:
+                    continue
+
+                code = str(raw_code).strip().upper()
+                if not code:
+                    continue
+                if known_set is not None and code not in known_set:
+                    errors.append(make_error(file_name, f"{sheet.title}, row {row_idx}", "Course",
+                                             f"Course '{code}' is not in the known course list.",
+                                             "Use a course_code from courses.csv."))
+                    continue
+                if code in seen:
+                    continue
+                try:
+                    start_text = raw_start.strftime("%H:%M") if hasattr(raw_start, "strftime") else str(raw_start).strip()
+                    start_time_val = parse_time(start_text)
+                except (ValueError, AttributeError):
+                    continue
+                seen.add(code)
+                end_time_val = start_time_val
+                if raw_end:
+                    try:
+                        end_text = raw_end.strftime("%H:%M") if hasattr(raw_end, "strftime") else str(raw_end).strip()
+                        end_time_val = parse_time(end_text)
+                    except (ValueError, AttributeError):
+                        pass
+                entries.append(TimetableEntry(
+                    course_code=code,
+                    date=row_day,
+                    session_index=-1,
+                    start=start_time_val,
+                    end=end_time_val,
+                    student_count=0,
+                    pinned=False,
+                ))
+            continue
+
+        day = fixed_day
         header = [str(c).strip() if c else "" for c in rows[0]]
         # Find the Course, Start, End columns (case-insensitive)
         col_map = {h.lower(): i for i, h in enumerate(header)}

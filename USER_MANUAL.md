@@ -4,9 +4,9 @@ Plan clash-free exam timetables and seat every student, with every plan checked 
 
 ## Quick start
 
-1. Press Load sample data to try both tools right away, or follow the seven steps with your own CSV files.
-2. Fill each step form and press Submit; a green confirmation unlocks Next.
-3. On step 7 review the verified result and download your Excel/CSV files.
+1. Click Load sample data to try both tools immediately, or follow the 7 guided steps with your own spreadsheet (CSV) files.
+2. Complete each step and click its main save button; a green confirmation unlocks Next.
+3. On step 7 review or edit the verified schedule and download your Excel, CSV, or PDF files.
 
 ## How it works
 
@@ -26,18 +26,18 @@ seating.xlsx contains three kinds of sheet in order: (1) 'Room schedule' — one
 
 1. **Exam dates** — Choose one or more distinct exam dates for the schedule.
    Exams can only be placed on your chosen dates. Past dates are allowed with a warning relative to the configured timezone.
-2. **Daily start, end and waiting period** — Set daily exam hours, the break between sessions, and the soft-cost weights.
-   Session length equals the longest exam duration. The waiting period (0–120 min) separates consecutive sessions. Alpha and beta balance exam days vs close exams.
+2. **Daily start, end and waiting period** — Set when exams start and end each day, plus the break between sessions.
+   The longest exam sets the session length, and the waiting period (0–120 minutes) leaves time between sessions for room changeover. Optional scheduling preferences are available under Advanced.
 3. **Courses and durations** — List every course code and its exam duration in minutes.
    Edit the table or upload courses.csv. The longest course duration determines how many sessions fit inside each day.
 4. **Students, attendance and campus** — Upload students, attendance files, buildings, rooms, and optional blocked seats.
    Formatting issues are shown in a Formatting fixes card and never applied until you click Apply fixes.
 5. **Settings and readiness check** — Configure seating gap and room sharing, then review capacity and clash checks.
    Capacity shortfalls appear as informational warnings; only invalid input stops you from proceeding to Generate.
-6. **Generate** — Pick a solving method and time limit (5–600 s), then queue the job.
-   The local background worker runs one job at a time. Live status polls every second showing queue position and GA generation progress.
-7. **Review, fix clashes and download** — Inspect the calendar grid and table, fix any clashes, and download verified files.
-   Only verified timetables offer timetable_YYYY-MM-DD.xlsx and timetable_YYYY-MM-DD.csv downloads plus Send to Seating.
+6. **Generate** — Click Generate and let the planner automatically choose the best method for your schedule.
+   You can also upload your own timetable to check for clashes, or open Advanced options to adjust the solver or time limit.
+7. **Review, fix clashes and download** — Inspect the calendar grid and day-broken editable table, fix any clashes, and download verified files.
+   Only verified timetables offer timetable_YYYY-MM-DD.xlsx, timetable_YYYY-MM-DD.csv, and timetable_YYYY-MM-DD.pdf downloads plus Send to Seating.
 
 ## Seating Arrangement — 7 steps
 
@@ -47,14 +47,14 @@ seating.xlsx contains three kinds of sheet in order: (1) 'Room schedule' — one
    Floor 0 buildings with both ramp and medical assistance provide eligible accessible seats.
 3. **Students and attendance** — Upload students.csv and one attendance_<course>.csv per course.
    Roll numbers are read as text and sorted naturally (A2 < A10). Formatting fixes require your approval before use.
-4. **Settings** — Set empty-row gap (0–5), max courses per room (1–4), method, time limit (5–600 s), and seed.
-   These settings apply identically across every session in the run and are saved with the job for reproducible reruns.
+4. **Settings** — Choose how many empty rows stay between students and how many courses may share one room.
+   Leaving 1 empty row helps prevent copying and gives invigilators space to walk. Solver and timing options are tucked under Advanced.
 5. **Readiness check** — Inspect sessions, total capacity, accessible seats, and potential clashes.
    Red errors mean invalid input. Amber warnings highlight tight capacity before generating.
 6. **Generate all sessions** — Submit one queued job to solve and verify every session together.
    Nothing is released unless every session passes independent verification (V1–V11).
-7. **Review verification and download** — Browse room seat maps, Room schedule, and Student seats, then download seating.xlsx.
-   Only verified runs offer seating_YYYY-MM-DD.xlsx. Failed or unverified runs show the reason and no download.
+7. **Review verification and download** — Browse room seat maps and day-broken Room schedule / editable Student seats tables, then download verified files.
+   Only verified runs offer seating_YYYY-MM-DD.xlsx and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.
 
 ## Outcomes
 

@@ -24,6 +24,8 @@ tt_seed                  int, GA seed.
 tt_active_run_id         str | None, currently polled/displayed queued run_id.
 tt_result                SolverResult | None, latest verified or checked result.
 tt_timetable             list[TimetableEntry] | None, current schedule.
+tt_original_timetable    list[TimetableEntry] | None, pre-edit schedule for Reset.
+tt_editor_rev            int, revision counter for resetting day-editor keys.
 tt_clashes               list[dict], detected clashes (T6).
 tt_skipped               list[str], exams explicitly skipped by user.
 tt_fixed_count           int, count of applied clash fixes.
@@ -50,6 +52,7 @@ from ui_components import (
     confirm_start_over_dialog,
     courses_to_frame,
     dates_between,
+    detect_manual_timetable_edits,
     downloads_card,
     empty_state_card,
     ensure_services,
@@ -67,7 +70,7 @@ from ui_components import (
     show_looks_good,
     show_readiness,
     step_intro,
-    timetable_frame,
+    timetable_frames_by_day,
     uploads_to_attendance,
 )
 
@@ -75,6 +78,7 @@ STEPS = user_guide.TIMETABLE_STEPS
 HELP = user_guide.HELP
 MSG = user_guide.MSG
 METHODS = {
+    "Auto (best for dataset)": "auto",
     "Plain backtracking": "plain",
     "MRV + forward checking": "mrv_fc",
     "Genetic algorithm": "ga",
@@ -102,12 +106,14 @@ def init_state() -> None:
         "tt_max_courses_per_room": 2,
         "tt_readiness": {},
         "tt_mode": "generate",
-        "tt_method_label": "MRV + forward checking",
+        "tt_method_label": "Auto (best for dataset)",
         "tt_time_limit_val": 60,
         "tt_seed": 42,
         "tt_active_run_id": None,
         "tt_result": None,
         "tt_timetable": None,
+        "tt_original_timetable": None,
+        "tt_editor_rev": 0,
         "tt_clashes": [],
         "tt_skipped": [],
         "tt_fixed_count": 0,
@@ -189,6 +195,8 @@ def _restore_from_query_param() -> None:
     if job["status"] == STATUS_DONE and job["outcome"] == OUTCOME_SUCCESS and snap:
         entries = jobs.deserialize_timetable(snap["plan"])
         state["tt_timetable"] = entries
+        state["tt_original_timetable"] = [dataclasses.replace(e) for e in entries]
+        state["tt_editor_rev"] = int(state.get("tt_editor_rev", 0)) + 1
         state["tt_result"] = jobs.make_solver_result(
             "verified",
             job["method"],
@@ -317,7 +325,7 @@ def step_times() -> None:
         )
         right.caption(HELP["day_end"][1])
         wait = st.number_input(
-            "Waiting period (minutes)",
+            "Break between exams (waiting period in minutes)",
             min_value=0,
             max_value=120,
             value=min(120, int(state["tt_wait"])),
@@ -325,23 +333,24 @@ def step_times() -> None:
             help=HELP["wait"][0],
         )
         show_help_example("wait")
-        a_col, b_col = st.columns(2)
-        alpha = a_col.number_input(
-            "Penalty per exam day",
-            min_value=0.0,
-            value=float(state["tt_alpha"]),
-            step=0.5,
-            help=HELP["alpha"][0],
-        )
-        a_col.caption(HELP["alpha"][1])
-        beta = b_col.number_input(
-            "Penalty per student with close exams",
-            min_value=0.0,
-            value=float(state["tt_beta"]),
-            step=0.5,
-            help=HELP["beta"][0],
-        )
-        b_col.caption(HELP["beta"][1])
+        with st.expander("Advanced: scheduling preferences (optional)", expanded=False):
+            a_col, b_col = st.columns(2)
+            alpha = a_col.number_input(
+                "Keep the exam week short (importance)",
+                min_value=0.0,
+                value=float(state["tt_alpha"]),
+                step=0.5,
+                help=HELP["alpha"][0],
+            )
+            a_col.caption(HELP["alpha"][1])
+            beta = b_col.number_input(
+                "Give students rest days between exams (importance)",
+                min_value=0.0,
+                value=float(state["tt_beta"]),
+                step=0.5,
+                help=HELP["beta"][0],
+            )
+            b_col.caption(HELP["beta"][1])
         submitted = st.form_submit_button("Save times", type="primary")
     if submitted:
         if day_end <= day_start:
@@ -468,23 +477,36 @@ def step_students() -> None:
     inputs = state["tt_inputs"]
     if inputs is None and not state["sample_loaded"]:
         _sample_shortcut("tt_sample_4")
-    st.markdown(MSG["tt_templates"])
+    st.caption("1. Download blank templates below · 2. Fill them in Excel and save as CSV · 3. Upload the files.")
     _template_row(["students.csv", "attendance_<course_code>.csv"])
     _template_row(["buildings.csv", "rooms.csv", "blocked.csv"])
     with st.form("tt_form_students"):
-        st.markdown("##### Students and attendance")
-        students_file = st.file_uploader("students.csv", type="csv", help=HELP["students_file"][0])
+        st.markdown("##### Students and class attendance")
+        students_file = st.file_uploader(
+            "Student list (students.csv)", type="csv", help=HELP["students_file"][0]
+        )
         show_help_example("students_file")
         attendance_files = st.file_uploader(
-            "Attendance files", type="csv", accept_multiple_files=True, help=HELP["attendance_files"][0]
+            "Class attendance lists (one file per course: attendance_<course>.csv)",
+            type="csv",
+            accept_multiple_files=True,
+            help=HELP["attendance_files"][0],
         )
         show_help_example("attendance_files")
-        st.markdown("##### Campus (buildings, rooms, blocked seats)")
-        buildings_file = st.file_uploader("buildings.csv", type="csv", help=HELP["buildings_file"][0])
+        st.markdown("##### Campus buildings and exam rooms")
+        buildings_file = st.file_uploader(
+            "Campus buildings (buildings.csv)", type="csv", help=HELP["buildings_file"][0]
+        )
         show_help_example("buildings_file")
-        rooms_file = st.file_uploader("rooms.csv", type="csv", help=HELP["rooms_file"][0])
+        rooms_file = st.file_uploader(
+            "Exam rooms (rooms.csv)", type="csv", help=HELP["rooms_file"][0]
+        )
         show_help_example("rooms_file")
-        blocked_file = st.file_uploader("blocked.csv (optional)", type="csv", help=HELP["blocked_file"][0])
+        blocked_file = st.file_uploader(
+            "Unavailable or broken seats — optional (blocked.csv)",
+            type="csv",
+            help=HELP["blocked_file"][0],
+        )
         show_help_example("blocked_file")
         submitted = st.form_submit_button("Check files", type="primary")
 
@@ -669,6 +691,8 @@ def _render_job_status_panel(run_id: str) -> None:
             if snap:
                 entries = jobs.deserialize_timetable(snap["plan"])
                 state["tt_timetable"] = entries
+                state["tt_original_timetable"] = [dataclasses.replace(e) for e in entries]
+                state["tt_editor_rev"] = int(state.get("tt_editor_rev", 0)) + 1
                 state["tt_result"] = jobs.make_solver_result(
                     "verified",
                     job["method"],
@@ -711,36 +735,51 @@ def step_generate() -> None:
         else "Submit this run to the local background worker queue."
     )
 
+    rec_code, rec_reason = jobs.recommend_timetable_method(
+        inputs, settings, float(state["tt_time_limit_val"])
+    )
+    st.info(
+        f"**Auto solver:** {jobs.human_method_name(rec_code)} — {rec_reason}",
+        icon=":material/auto_awesome:",
+    )
+
     with st.form("tt_form_generate"):
         mode = st.radio(
             "What do you want to do?", [MODE_GENERATE, MODE_CHECK], key="tt_mode_choice", help=HELP["mode"][0]
         )
         show_help_example("mode")
-        method_label = st.radio(
-            "Method", list(METHODS), index=list(METHODS).index(state["tt_method_label"]), key="tt_method", help=HELP["method"][0]
-        )
-        show_help_example("method")
-        l_col, r_col = st.columns(2)
-        limit = l_col.number_input(
-            "Time limit (seconds)",
-            min_value=5,
-            max_value=600,
-            value=max(5, min(600, int(state["tt_time_limit_val"]))),
-            step=5,
-            key="tt_time_limit",
-            help=HELP["time_limit"][0],
-        )
-        l_col.caption(HELP["time_limit"][1])
-        seed = r_col.number_input(
-            "GA seed", min_value=0, value=int(state["tt_seed"]), step=1, key="tt_seed_input", help=HELP["seed"][0]
-        )
-        r_col.caption(HELP["seed"][1])
-        upload = st.file_uploader(
-            "Your timetable (for 'Check my own timetable')",
-            type=["csv", "xlsx"],
-            help=HELP["timetable_file"][0],
-        )
-        show_help_example("timetable_file")
+        with st.expander("Check an existing timetable file (only needed if checking your own)", expanded=False):
+            upload = st.file_uploader(
+                "Your timetable (for 'Check my own timetable')",
+                type=["csv", "xlsx"],
+                help=HELP["timetable_file"][0],
+            )
+            show_help_example("timetable_file")
+        with st.expander("Advanced options (solver, time limit & seed)", expanded=False):
+            current_method = (
+                state["tt_method_label"]
+                if state["tt_method_label"] in METHODS
+                else "Auto (best for dataset)"
+            )
+            method_label = st.radio(
+                "Method", list(METHODS), index=list(METHODS).index(current_method), key="tt_method", help=HELP["method"][0]
+            )
+            show_help_example("method")
+            l_col, r_col = st.columns(2)
+            limit = l_col.number_input(
+                "Time limit (seconds)",
+                min_value=5,
+                max_value=600,
+                value=max(5, min(600, int(state["tt_time_limit_val"]))),
+                step=5,
+                key="tt_time_limit",
+                help=HELP["time_limit"][0],
+            )
+            l_col.caption(HELP["time_limit"][1])
+            seed = r_col.number_input(
+                "GA seed", min_value=0, value=int(state["tt_seed"]), step=1, key="tt_seed_input", help=HELP["seed"][0]
+            )
+            r_col.caption(HELP["seed"][1])
         submitted = st.form_submit_button(
             btn_label, type="primary", disabled=active_busy, help=btn_help
         )
@@ -764,6 +803,8 @@ def step_generate() -> None:
             clashes = jobs.find_timetable_clashes(inputs, settings, filled, [])
             violations = [] if clashes else jobs.verify_timetable_entries(inputs, settings, filled, [])
             state["tt_timetable"] = filled
+            state["tt_original_timetable"] = [dataclasses.replace(e) for e in filled]
+            state["tt_editor_rev"] = int(state.get("tt_editor_rev", 0)) + 1
             state["tt_skipped"] = []
             state["tt_fixed_count"] = 0
             state["tt_check_count"] = len(clashes)
@@ -805,17 +846,6 @@ def step_generate() -> None:
 # ---------------------------------------------------------------------------
 # Step 7: review, calendar grid, clash fixing, Send to Seating, downloads
 # ---------------------------------------------------------------------------
-
-def _style_timetable(frame: pd.DataFrame, clash_codes: set[str]) -> Any:
-    def colour(row: Any) -> list[str]:
-        if row["Course"] in clash_codes:
-            return ["background-color: #FEE2E2; color: #0F172A"] * len(row)
-        if row["Moved by you"]:
-            return ["background-color: #FEF3C7; color: #0F172A"] * len(row)
-        return [""] * len(row)
-
-    return frame.style.apply(colour, axis=1)
-
 
 def _show_clash(index: int, item: dict[str, Any], settings: Any) -> None:
     inputs = state["tt_inputs"]
@@ -891,18 +921,117 @@ def step_review() -> None:
         st.error(MSG["tt_heading_unverified"] % max(len(clashes), len(violations)))
 
     colors = theme.course_color_map(e.course_code for e in timetable)
+    clash_codes = {c["course_code"] for c in clashes}
     cal_col, tbl_col = st.columns([1, 1])
     with cal_col:
         st.markdown("#### Calendar grid")
         st.markdown(theme.build_calendar_grid_html(timetable, colors=colors), unsafe_allow_html=True)
     with tbl_col:
-        st.markdown("#### Schedule table")
-        frame = timetable_frame(timetable)
-        st.dataframe(
-            _style_timetable(frame, {c["course_code"] for c in clashes}),
-            hide_index=True,
-            width="stretch",
+        hdr_l, hdr_r = st.columns([3, 1], vertical_alignment="bottom")
+        hdr_l.markdown("#### Schedule table")
+        if any(e.pinned for e in timetable) and state.get("tt_original_timetable"):
+            if hdr_r.button("Reset edits", key="tt_reset_edits", width="stretch"):
+                state["tt_timetable"] = [
+                    dataclasses.replace(e) for e in state["tt_original_timetable"]
+                ]
+                state["tt_skipped"] = []
+                state["tt_fixed_count"] = 0
+                state["tt_editor_rev"] = int(state.get("tt_editor_rev", 0)) + 1
+                st.rerun()
+
+        longest = jobs.longest_duration(inputs.courses)
+        day_slots = jobs.session_times(
+            settings.day_start, settings.day_end, longest, settings.wait_minutes
         )
+        if day_slots:
+            pills = "".join(
+                f'<span class="sep-slot-pill">S{idx + 1} · {s_start.strftime("%H:%M")}</span>'
+                for idx, (s_start, _) in enumerate(day_slots)
+            )
+            st.caption("Broken by exam day. Edit Date or Session to move an exam — visuals and checks update automatically.")
+            st.markdown(f'<div class="sep-slot-strip">{pills}</div>', unsafe_allow_html=True)
+        else:
+            st.caption("Broken by exam day. Edit Date or Session to move an exam.")
+
+        date_options = sorted(
+            {d.isoformat() for d in settings.dates} | {e.date.isoformat() for e in timetable}
+        )
+        session_options = sorted(
+            {idx + 1 for idx in range(max(1, len(day_slots)))}
+            | {int(e.session_index) + 1 for e in timetable if int(e.session_index) >= 0}
+        )
+        rev = int(state.get("tt_editor_rev", 0))
+        known_codes = {c.course_code for c in inputs.courses}
+        pending_moves: list[tuple[str, Any, int]] = []
+
+        for day, day_df in timetable_frames_by_day(timetable):
+            day_courses = set(day_df["Course"].astype(str))
+            day_clashes = sorted(day_courses & clash_codes)
+            day_moved = bool(day_df["Moved by you"].any())
+            day_students = int(day_df["Students"].sum())
+
+            with st.container(border=True):
+                badges = ""
+                if day_clashes:
+                    badges = theme.severity_badge("hard", "Clash")
+                elif day_moved:
+                    badges = theme.severity_badge("soft", "Edited")
+                st.markdown(
+                    theme.build_day_banner_html(
+                        f"{day.isoformat()} ({day.strftime('%A')})",
+                        f"{len(day_df)} exam(s) · {day_students} student seats",
+                        badges,
+                    ),
+                    unsafe_allow_html=True,
+                )
+                edited_df = st.data_editor(
+                    day_df,
+                    key=f"tt_day_editor_{day.isoformat()}_{rev}",
+                    hide_index=True,
+                    width="stretch",
+                    height="content",
+                    disabled=["Start", "End", "Course", "Students", "Moved by you"],
+                    column_config={
+                        "Date": st.column_config.SelectboxColumn(
+                            "Date",
+                            options=date_options,
+                            required=True,
+                            help="Move exam to another chosen exam date.",
+                        ),
+                        "Session": st.column_config.SelectboxColumn(
+                            "Session",
+                            options=session_options,
+                            required=True,
+                            help="Move exam to another session slot on that day.",
+                        ),
+                        "Moved by you": st.column_config.CheckboxColumn("Moved by you"),
+                    },
+                    alt=f"Editable exam schedule for {day.isoformat()}",
+                )
+                pending_moves.extend(detect_manual_timetable_edits(day_df, edited_df))
+
+        if pending_moves:
+            if state.get("tt_original_timetable") is None:
+                state["tt_original_timetable"] = [dataclasses.replace(e) for e in timetable]
+            updated_tt, updated_skipped = timetable, skipped
+            moved_applied = 0
+            for code, new_day, new_sess_idx in pending_moves:
+                if code not in known_codes:
+                    st.error(f"Course '{code}' is not in courses.csv and cannot be moved.")
+                    continue
+                try:
+                    updated_tt, updated_skipped = jobs.apply_clash_choice(
+                        inputs, settings, updated_tt, updated_skipped, code, (new_day, new_sess_idx)
+                    )
+                    moved_applied += 1
+                except ValueError as exc:
+                    st.error(str(exc))
+            if moved_applied > 0:
+                state["tt_timetable"] = updated_tt
+                state["tt_skipped"] = updated_skipped
+                state["tt_fixed_count"] += moved_applied
+                state["tt_editor_rev"] = rev + 1
+                st.rerun()
 
     if skipped:
         st.warning(MSG["tt_skipped"] + ", ".join(skipped))
@@ -923,13 +1052,30 @@ def step_review() -> None:
         run_date = date.today().isoformat()
         files = [
             (
-                "Timetable (Excel)",
+                "Timetable Schedule (Excel — all days)",
+                f"timetable_schedule_{run_date}.xlsx",
+                jobs.export_timetable_schedule_xlsx(timetable, skipped),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            (
+                "Timetable (Excel — per-day tabs)",
                 f"timetable_{run_date}.xlsx",
                 jobs.export_timetable_xlsx(timetable, skipped),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ),
             (
-                "Timetable (CSV)",
+                "Timetable Visual Report (PDF)",
+                f"timetable_{run_date}.pdf",
+                jobs.export_timetable_pdf(
+                    timetable,
+                    skipped,
+                    method=jobs.human_method_name(result.method),
+                    duration_seconds=result.duration_seconds,
+                ),
+                "application/pdf",
+            ),
+            (
+                "Timetable (CSV — Seating re-upload)",
                 f"timetable_{run_date}.csv",
                 jobs.export_timetable_csv(timetable),
                 "text/csv",

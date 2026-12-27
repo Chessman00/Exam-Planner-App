@@ -25,15 +25,15 @@ HOW_IT_WORKS = {
 }
 
 HOW_IT_WORKS_STEPS = [
-    ("Upload or load demo", "Use clean CSV templates or press Load sample data to try both tools immediately."),
-    ("Generate via queue", "Pick backtracking, MRV + forward checking, or GA. One local worker solves and checks it."),
-    ("Review & download", "Inspect calendars, seat maps, and verification badges, then download verified Excel/CSV files."),
+    ("1. Add your exam files or try the demo", "Download ready-made spreadsheet templates or click Load sample data to explore right away."),
+    ("2. Build & check automatically", "Press Generate and the planner picks the best method for your data and verifies every rule."),
+    ("3. Edit by day & download", "Adjust any day directly in the tables if needed, then download Excel, CSV, or visual PDF reports."),
 ]
 
 QUICK_START = [
-    "1. Press Load sample data to try both tools right away, or follow the seven steps with your own CSV files.",
-    "2. Fill each step form and press Submit; a green confirmation unlocks Next.",
-    "3. On step 7 review the verified result and download your Excel/CSV files.",
+    "1. Click Load sample data to try both tools immediately, or follow the 7 guided steps with your own spreadsheet (CSV) files.",
+    "2. Complete each step and click its main save button; a green confirmation unlocks Next.",
+    "3. On step 7 review or edit the verified schedule and download your Excel, CSV, or PDF files.",
 ]
 
 SEATING_EXCEL_SHEETS = (
@@ -91,8 +91,8 @@ TIMETABLE_STEPS = [
     {
         "title": "Daily start, end and waiting period",
         "short": "Times",
-        "explain": "Set daily exam hours, the break between sessions, and the soft-cost weights.",
-        "meaning": "Session length equals the longest exam duration. The waiting period (0–120 min) separates consecutive sessions. Alpha and beta balance exam days vs close exams.",
+        "explain": "Set when exams start and end each day, plus the break between sessions.",
+        "meaning": "The longest exam sets the session length, and the waiting period (0–120 minutes) leaves time between sessions for room changeover. Optional scheduling preferences are available under Advanced.",
     },
     {
         "title": "Courses and durations",
@@ -115,14 +115,14 @@ TIMETABLE_STEPS = [
     {
         "title": "Generate",
         "short": "Generate",
-        "explain": "Pick a solving method and time limit (5–600 s), then queue the job.",
-        "meaning": "The local background worker runs one job at a time. Live status polls every second showing queue position and GA generation progress.",
+        "explain": "Click Generate and let the planner automatically choose the best method for your schedule.",
+        "meaning": "You can also upload your own timetable to check for clashes, or open Advanced options to adjust the solver or time limit.",
     },
     {
         "title": "Review, fix clashes and download",
         "short": "Review",
-        "explain": "Inspect the calendar grid and table, fix any clashes, and download verified files.",
-        "meaning": "Only verified timetables offer timetable_YYYY-MM-DD.xlsx and timetable_YYYY-MM-DD.csv downloads plus Send to Seating.",
+        "explain": "Inspect the calendar grid and day-broken editable table, fix any clashes, and download verified files.",
+        "meaning": "Only verified timetables offer timetable_YYYY-MM-DD.xlsx, timetable_YYYY-MM-DD.csv, and timetable_YYYY-MM-DD.pdf downloads plus Send to Seating.",
     },
 ]
 
@@ -148,8 +148,8 @@ SEATING_STEPS = [
     {
         "title": "Settings",
         "short": "Settings",
-        "explain": "Set empty-row gap (0–5), max courses per room (1–4), method, time limit (5–600 s), and seed.",
-        "meaning": "These settings apply identically across every session in the run and are saved with the job for reproducible reruns.",
+        "explain": "Choose how many empty rows stay between students and how many courses may share one room.",
+        "meaning": "Leaving 1 empty row helps prevent copying and gives invigilators space to walk. Solver and timing options are tucked under Advanced.",
     },
     {
         "title": "Readiness check",
@@ -166,8 +166,8 @@ SEATING_STEPS = [
     {
         "title": "Review verification and download",
         "short": "Review",
-        "explain": "Browse room seat maps, Room schedule, and Student seats, then download seating.xlsx.",
-        "meaning": "Only verified runs offer seating_YYYY-MM-DD.xlsx. Failed or unverified runs show the reason and no download.",
+        "explain": "Browse room seat maps and day-broken Room schedule / editable Student seats tables, then download verified files.",
+        "meaning": "Only verified runs offer seating_YYYY-MM-DD.xlsx and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.",
     },
 ]
 
@@ -182,8 +182,14 @@ HELP = {
     "day_start": ("Time the first session starts each day.", "Example: 09:00"),
     "day_end": ("Time by which every exam must finish.", "Example: 17:00"),
     "wait": ("Break in minutes between consecutive sessions (0–120).", "Example: 15"),
-    "alpha": ("Penalty per distinct exam date used (>= 0).", "Example: 1.0"),
-    "beta": ("Penalty per student with same-day or consecutive-day exams (>= 0).", "Example: 1.0"),
+    "alpha": (
+        "Higher numbers try harder to finish all exams in fewer days. Set to 0 if exam week length does not matter.",
+        "Default: 1.0 (higher = fewer exam days)",
+    ),
+    "beta": (
+        "Higher numbers try harder to avoid giving a student two exams on the same day or on back-to-back days.",
+        "Default: 1.0 (higher = fewer back-to-back exams)",
+    ),
     "courses_table": ("One row per course with duration in minutes (1–600).", "Example: CS101, 120"),
     "courses_file": ("Optional courses.csv upload replacing the table.", "Example: courses.csv"),
     "students_file": ("students.csv: roll_no, name, requires_accessible_ground_floor.", "Example: A01, Asha Rao, false"),
@@ -235,12 +241,12 @@ HOME_TOOL_CARDS = {
     "timetable": (
         "&#128197;",
         "Timetable Scheduler",
-        "Build clash-free exam timetables with capacity checks and interactive clash fixing.",
+        "Pick exam dates, courses, and rooms to build a clash-free timetable and adjust days interactively.",
     ),
     "seating": (
         "&#129681;",
         "Seating Arrangement",
-        "Seat every session with empty-row gaps, Okabe-Ito room maps, and accessible priority.",
+        "Assign every student a numbered seat with empty-row spacing, visual room maps, and ground-floor access.",
     ),
 }
 

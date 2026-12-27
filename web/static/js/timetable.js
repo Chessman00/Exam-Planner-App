@@ -1,0 +1,1448 @@
+// Timetable Scheduler 7-step wizard.
+
+import {
+  apiJson,
+  createInitialTimetableState,
+  downloadFilePost,
+  stopPolling,
+  store,
+} from './api.js';
+import {
+  clearDropzones,
+  confirmModal,
+  datesBetween,
+  esc,
+  formatDateWithWeekday,
+  getDropzoneFiles,
+  humanMethodName,
+  humanOutcome,
+  initDropzones,
+  initNumberSteppers,
+  promptLoadSample,
+  renderCalendarGrid,
+  renderCleaningFixesCard,
+  renderDropzone,
+  renderEmptySampleCard,
+  renderErrorsTable,
+  renderKpiCards,
+  renderNavButtons,
+  renderNumberStepper,
+  renderReadinessList,
+  renderStepHeader,
+  renderStepper,
+  severityBadge,
+  showToast,
+} from './ui.js';
+
+const METHODS = [
+  ['auto', 'Auto (best for dataset)'],
+  ['plain', 'Plain backtracking'],
+  ['mrv_fc', 'MRV + forward checking'],
+  ['ga', 'Genetic algorithm'],
+];
+
+function currentSettingsPayload() {
+  const tt = store.tt;
+  return {
+    dates: tt.dates,
+    day_start: tt.dayStart,
+    day_end: tt.dayEnd,
+    wait_minutes: Number(tt.waitMinutes),
+    alpha: Number(tt.alpha),
+    beta: Number(tt.beta),
+    gap: Number(tt.gap),
+    max_courses_per_room: Number(tt.maxCoursesPerRoom),
+  };
+}
+
+export function resetTimetableResults() {
+  const tt = store.tt;
+  store.handoffTimetable = null;
+  store.handoffInputs = null;
+  tt.resultMeta = null;
+  tt.timetable = null;
+  tt.originalTimetable = null;
+  tt.clashes = [];
+  tt.violations = [];
+  tt.verified = false;
+  tt.skipped = [];
+  tt.fixedCount = 0;
+  tt.checkCount = 0;
+  tt.activeRunId = null;
+  tt.job = null;
+  tt.valid[6] = false;
+  tt.valid[7] = false;
+}
+
+function startOverTimetable() {
+  stopPolling();
+  store.tt = createInitialTimetableState();
+  store.handoffTimetable = null;
+  store.handoffInputs = null;
+  clearDropzones([
+    'tt-courses-file',
+    'tt-students-file',
+    'tt-attendance-files',
+    'tt-buildings-file',
+    'tt-rooms-file',
+    'tt-blocked-file',
+    'tt-upload-file',
+  ]);
+  window.dispatchEvent(new CustomEvent('sep:status-update'));
+  const url = new URL(window.location.href);
+  url.searchParams.delete('run');
+  history.replaceState(null, '', url.toString());
+  showToast('Timetable Scheduler cleared.', 'info');
+  renderTimetableView(document.getElementById('app-view'));
+}
+
+export async function restoreTimetableRun(runId, preloaded = null) {
+  const data = preloaded || (await apiJson(`/api/runs/${encodeURIComponent(runId)}/restore`));
+  const { job, payload, snapshot, evaluated } = data;
+  const tt = store.tt;
+  tt.activeRunId = runId;
+  tt.job = job;
+  tt.workerId = job.worker_id || 'local-worker';
+
+  if (payload?.inputs && payload?.settings) {
+    tt.inputs = payload.inputs;
+    tt.courses = payload.inputs.courses.map((c) => ({
+      course_code: c.course_code,
+      duration_minutes: Number(c.duration_minutes),
+    }));
+    tt.dates = [...payload.settings.dates];
+    tt.dayStart = payload.settings.day_start;
+    tt.dayEnd = payload.settings.day_end;
+    tt.waitMinutes = Number(payload.settings.wait_minutes);
+    tt.alpha = Number(payload.settings.alpha ?? 1.0);
+    tt.beta = Number(payload.settings.beta ?? 1.0);
+    tt.gap = Number(payload.settings.gap ?? 1);
+    tt.maxCoursesPerRoom = Number(payload.settings.max_courses_per_room ?? 2);
+    tt.timeLimit = Number(payload.time_limit_seconds ?? 60);
+    tt.seed = Number(payload.seed ?? 42);
+    tt.method = job.method || 'mrv_fc';
+    for (let s = 1; s <= 5; s++) tt.valid[s] = true;
+  }
+
+  if (job.status === 'done' && job.outcome === 'success' && snapshot && evaluated) {
+    tt.timetable = evaluated.timetable;
+    tt.originalTimetable = structuredClone(evaluated.timetable);
+    tt.skipped = evaluated.skipped || [];
+    tt.clashes = evaluated.clashes || [];
+    tt.violations = evaluated.violations || [];
+    tt.verified = Boolean(evaluated.verified);
+    tt.colors = evaluated.colors || {};
+    tt.daySlots = evaluated.day_slots || [];
+    tt.dateOptions = evaluated.date_options || [];
+    tt.sessionOptions = evaluated.session_options || [];
+    tt.resultMeta = {
+      method: job.method,
+      duration_seconds: Number(job.duration_seconds || 0),
+      outcome: 'verified',
+      stats: snapshot.stats || {},
+    };
+    tt.valid[6] = true;
+    tt.valid[7] = tt.verified;
+    tt.step = 7;
+    if (tt.verified) {
+      store.handoffTimetable = tt.timetable;
+      store.handoffInputs = tt.inputs;
+    }
+  } else {
+    tt.step = 6;
+  }
+}
+
+function renderStep1Dates() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+  const today = store.bootstrap.today;
+  const startVal = tt.dates[0] || today;
+  const endVal = tt.dates[tt.dates.length - 1] || today;
+  const hasWeekends = tt.dates.some((d) => {
+    const day = new Date(d + 'T00:00:00Z').getUTCDay();
+    return day === 0 || day === 6;
+  });
+
+  const sampleCard = !tt.valid[1] && !store.sampleLoaded ? renderEmptySampleCard('tt-sample-shortcut-1') : '';
+  const pastWarning =
+    tt.valid[1] && tt.dates.some((d) => d < today)
+      ? `<div class="alert alert-warn">One or more selected exam dates are in the past.</div>`
+      : '';
+  const okBanner =
+    tt.valid[1] && tt.dates.length
+      ? `
+      <div class="alert alert-ok">
+        <div>
+          <strong>${esc(guide.looks_good)}</strong> ${tt.dates.length} exam date(s) selected.
+        </div>
+      </div>
+      <div class="chip-list">
+        ${tt.dates
+          .map((d) => `<span class="date-chip">${esc(formatDateWithWeekday(d).shortDay)} ${esc(d)}</span>`)
+          .join('')}
+      </div>
+    `
+      : '';
+
+  return `
+    ${sampleCard}
+    <form class="card" id="tt-form-dates">
+      <div class="form-grid-2">
+        <div class="field">
+          <label class="field-label" for="tt-start-date">First exam day</label>
+          <input class="input" type="date" id="tt-start-date" value="${esc(startVal)}" title="${esc(help.start_date[0])}" required>
+          <span class="field-hint">${esc(help.start_date[1])}</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="tt-end-date">Last exam day</label>
+          <input class="input" type="date" id="tt-end-date" value="${esc(endVal)}" title="${esc(help.end_date[0])}" required>
+          <span class="field-hint">${esc(help.end_date[1])}</span>
+        </div>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="tt-weekends" ${hasWeekends ? 'checked' : ''}>
+        <span>Include weekends</span>
+        <span class="field-hint" style="margin-left:auto;">${esc(help.weekends[1])}</span>
+      </label>
+      <div id="tt-dates-msg"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save dates</button>
+      </div>
+    </form>
+    ${pastWarning}
+    ${okBanner}
+  `;
+}
+
+function renderStep2Times() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+
+  const okBanner = tt.valid[2]
+    ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> Day window ${esc(tt.dayStart)}–${esc(tt.dayEnd)}, waiting period ${tt.waitMinutes} min.</div></div>`
+    : '';
+
+  return `
+    <form class="card" id="tt-form-times">
+      <div class="form-grid-2">
+        <div class="field">
+          <label class="field-label" for="tt-day-start">Day starts</label>
+          <input class="input" type="time" id="tt-day-start" value="${esc(tt.dayStart)}" step="900" required>
+          <span class="field-hint">${esc(help.day_start[1])}</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="tt-day-end">Day ends</label>
+          <input class="input" type="time" id="tt-day-end" value="${esc(tt.dayEnd)}" step="900" required>
+          <span class="field-hint">${esc(help.day_end[1])}</span>
+        </div>
+      </div>
+      <div class="field" style="max-width:360px;">
+        <label class="field-label" for="tt-wait">Break between exams (waiting period in minutes)</label>
+        ${renderNumberStepper({ id: 'tt-wait', value: tt.waitMinutes, min: 0, max: 120, step: 5, required: true })}
+        <span class="field-hint">${esc(help.wait[1])}</span>
+      </div>
+      <details class="accordion">
+        <summary>Advanced: scheduling preferences (optional)</summary>
+        <div class="accordion-body">
+          <div class="form-grid-2">
+            <div class="field">
+              <label class="field-label" for="tt-alpha">Keep the exam week short (importance)</label>
+              ${renderNumberStepper({ id: 'tt-alpha', value: tt.alpha, min: 0, step: 0.5 })}
+              <span class="field-hint">${esc(help.alpha[1])}</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="tt-beta">Give students rest days between exams (importance)</label>
+              ${renderNumberStepper({ id: 'tt-beta', value: tt.beta, min: 0, step: 0.5 })}
+              <span class="field-hint">${esc(help.beta[1])}</span>
+            </div>
+          </div>
+        </div>
+      </details>
+      <div id="tt-times-msg"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save times</button>
+      </div>
+    </form>
+    ${okBanner}
+  `;
+}
+
+function renderStep3Courses() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+  const rowsList = tt.courses.length ? tt.courses : [{ course_code: '', duration_minutes: 120 }];
+
+  const rowsHtml = rowsList
+    .map(
+      (c, idx) => `
+      <tr data-course-row="${idx}">
+        <td>
+          <input class="input input-sm tt-course-code" type="text" placeholder="e.g. C001" value="${esc(c.course_code)}">
+        </td>
+        <td>
+          <input class="input input-sm tt-course-dur" type="number" min="1" max="600" step="5" value="${esc(c.duration_minutes)}">
+        </td>
+        <td style="width:90px;">
+          <button type="button" class="btn btn-outline btn-sm tt-del-course-btn" data-row="${idx}">Remove</button>
+        </td>
+      </tr>
+    `
+    )
+    .join('');
+
+  let previewHtml = '';
+  if (tt.valid[3] && tt.sessionPreview) {
+    const p = tt.sessionPreview;
+    const sessRows = p.sessions
+      .map((s) => `<tr><td>${s.session}</td><td>${esc(s.start)}</td><td>${esc(s.end)}</td></tr>`)
+      .join('');
+    previewHtml = `
+      <div class="alert alert-ok">
+        <div><strong>${esc(guide.looks_good)}</strong> ${tt.courses.length} course(s) saved.</div>
+      </div>
+      <div class="card">
+        <h3>Session preview</h3>
+        <p class="field-hint">Longest exam ${p.longest} min, waiting period ${p.wait_minutes} min, ${p.per_day} session(s)/day.</p>
+        ${
+          p.sessions.length
+            ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>Session</th><th>Start</th><th>End</th></tr></thead><tbody>${sessRows}</tbody></table></div>`
+            : `<div class="alert alert-warn">${esc(guide.msg.tt_day_too_short)}</div>`
+        }
+      </div>
+    `;
+  }
+
+  return `
+    <form class="card" id="tt-form-courses">
+      <div class="card-header-row">
+        <div>
+          <h3>Course list</h3>
+          <span class="field-hint">${esc(help.courses_table[1])}</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="tt-add-course-btn">+ Add course</button>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table" id="tt-courses-table">
+          <thead>
+            <tr><th>Course code</th><th>Duration (minutes)</th><th>Action</th></tr>
+          </thead>
+          <tbody id="tt-courses-tbody">${rowsHtml}</tbody>
+        </table>
+      </div>
+      ${renderDropzone({
+        id: 'tt-courses-file',
+        label: 'Or upload courses.csv (replaces table above)',
+        accept: '.csv',
+        required: false,
+        templateHref: '/api/templates/courses.csv',
+        templateName: 'courses.csv',
+        hint: help.courses_file[1],
+      })}
+      <div id="tt-courses-errors"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save courses</button>
+      </div>
+    </form>
+    ${previewHtml}
+  `;
+}
+
+function renderStep4Students() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+
+  const sampleCard =
+    tt.inputs === null && !store.sampleLoaded ? renderEmptySampleCard('tt-sample-shortcut-4') : '';
+
+  const cleanCard = tt.cleanPending
+    ? renderCleaningFixesCard(tt.cleanPending.changes, 'tt-apply-fixes-btn')
+    : '';
+
+  const errHtml = tt.errors && tt.errors.length ? renderErrorsTable(tt.errors) : '';
+
+  const okBanner =
+    tt.valid[4] && tt.inputs
+      ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> ${tt.inputs.students.length} students, ${tt.inputs.courses.length} courses, ${tt.inputs.rooms.length} rooms loaded.</div></div>`
+      : '';
+
+  const expectedCodes = (tt.courses || []).map((c) => c.course_code).filter(Boolean);
+  const loadedAttCodes = tt.inputs ? Object.keys(tt.inputs.attendance || {}) : [];
+
+  return `
+    ${sampleCard}
+    <form class="card" id="tt-form-students">
+      <div class="card-grid-2">
+        <div class="card" style="box-shadow:none;">
+          <h3>Students &amp; class attendance</h3>
+          ${renderDropzone({
+            id: 'tt-students-file',
+            label: 'Student list (students.csv)',
+            accept: '.csv',
+            required: true,
+            templateHref: '/api/templates/students.csv',
+            templateName: 'students.csv',
+            hint: help.students_file[1],
+            loadedText: tt.inputs ? `Loaded: ${tt.inputs.students.length} students` : '',
+          })}
+          ${renderDropzone({
+            id: 'tt-attendance-files',
+            label: 'Class attendance lists (attendance_<course>.csv)',
+            accept: '.csv',
+            multiple: true,
+            required: true,
+            templateHref: '/api/templates/attendance_C001.csv',
+            templateName: 'attendance_C001.csv',
+            hint: help.attendance_files[1],
+            loadedText: tt.inputs ? `Loaded: ${loadedAttCodes.length} course list(s)` : '',
+            expectedCodes,
+            loadedCodes: loadedAttCodes,
+          })}
+        </div>
+
+        <div class="card" style="box-shadow:none;">
+          <h3>Campus buildings &amp; exam rooms</h3>
+          ${renderDropzone({
+            id: 'tt-buildings-file',
+            label: 'Campus buildings (buildings.csv)',
+            accept: '.csv',
+            required: true,
+            templateHref: '/api/templates/buildings.csv',
+            templateName: 'buildings.csv',
+            hint: help.buildings_file[1],
+            loadedText: tt.inputs ? `Loaded: ${tt.inputs.buildings.length} building(s)` : '',
+          })}
+          ${renderDropzone({
+            id: 'tt-rooms-file',
+            label: 'Exam rooms (rooms.csv)',
+            accept: '.csv',
+            required: true,
+            templateHref: '/api/templates/rooms.csv',
+            templateName: 'rooms.csv',
+            hint: help.rooms_file[1],
+            loadedText: tt.inputs ? `Loaded: ${tt.inputs.rooms.length} room(s)` : '',
+          })}
+          ${renderDropzone({
+            id: 'tt-blocked-file',
+            label: 'Unavailable or broken seats (blocked.csv)',
+            accept: '.csv',
+            required: false,
+            templateHref: '/api/templates/blocked.csv',
+            templateName: 'blocked.csv',
+            hint: help.blocked_file[1],
+            loadedText: tt.inputs ? `Loaded: ${tt.inputs.blocked.length} blocked seat(s)` : '',
+          })}
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Check files</button>
+      </div>
+    </form>
+    ${cleanCard}
+    ${errHtml}
+    ${okBanner}
+  `;
+}
+
+function renderStep5Readiness() {
+  const tt = store.tt;
+  if (!tt.inputs) {
+    return renderEmptySampleCard('tt-sample-shortcut-5');
+  }
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+
+  return `
+    <form class="card" id="tt-form-readiness">
+      <div class="form-grid-2">
+        <div class="field">
+          <label class="field-label" for="tt-gap">Empty-row gap</label>
+          ${renderNumberStepper({ id: 'tt-gap', value: tt.gap, min: 0, max: 5, step: 1 })}
+          <span class="field-hint">${esc(help.gap[1])}</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="tt-max-courses">Max courses per room</label>
+          ${renderNumberStepper({ id: 'tt-max-courses', value: tt.maxCoursesPerRoom, min: 1, max: 4, step: 1 })}
+          <span class="field-hint">${esc(help.max_courses_per_room[1])}</span>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save settings &amp; recheck</button>
+      </div>
+    </form>
+    <div class="card">
+      <h3>Readiness summary</h3>
+      ${renderReadinessList(tt.readiness)}
+    </div>
+    <div class="alert alert-ok">
+      <div><strong>${esc(guide.looks_good)}</strong> ${esc(guide.msg.ready_timetable)}</div>
+    </div>
+  `;
+}
+
+function renderJobPanelHtml(job) {
+  if (!job) return '';
+  const st = job.status;
+  const pct = Math.round(Math.max(0, Math.min(1, Number(job.progress || 0))) * 100);
+  const qPos = job.queue_position;
+  const gen = job.generation;
+  const guide = store.bootstrap.guide;
+
+  let title = '';
+  let badge = '';
+  if (st === 'pending') {
+    title = `Queued (position ${qPos || 1} in queue)…`;
+    badge = severityBadge('info', 'QUEUED');
+  } else if (st === 'running') {
+    title = `Solving & verifying run ${job.run_id}…`;
+    badge = severityBadge('info', 'RUNNING');
+  } else if (st === 'done') {
+    title = `Finished: ${humanOutcome(job.outcome)}`;
+    badge = job.outcome === 'success' ? severityBadge('ok', 'VERIFIED') : severityBadge('hard', job.outcome);
+  } else {
+    title = 'Failed';
+    badge = severityBadge('hard', 'FAILED');
+  }
+
+  let extra = '';
+  if (st === 'done' && job.outcome !== 'success') {
+    const out = job.outcome || 'limit_reached';
+    extra = `
+      <div class="alert alert-error">
+        <div>
+          <strong>Run did not verify: ${esc(out)}</strong><br>
+          <span>${esc(guide.outcome_help[out] || guide.not_verified_note)}</span>
+          ${job.error ? `<br><small>${esc(job.error)}</small>` : ''}
+        </div>
+      </div>
+      <div class="alert alert-info"><span>${esc(guide.msg.tt_failed_card)}</span></div>
+    `;
+  } else if (st === 'failed') {
+    extra = `
+      <div class="alert alert-error">
+        <div>
+          <strong>Job failed after maximum attempts.</strong><br>
+          <span>${esc(guide.outcome_help.failed)}</span>
+          ${job.error ? `<br><small>${esc(job.error)}</small>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <div class="card-header-row">
+        <h3>${esc(title)}</h3>
+        ${badge}
+      </div>
+      <p class="field-hint">
+        Run ID: <code>${esc(job.run_id)}</code> · Status: <strong>${esc(st)}</strong> ·
+        Queue position: <strong>${qPos ?? '—'}</strong> · Worker: <code>${esc(job.worker_id || 'waiting')}</code>
+      </p>
+      <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+      <p class="field-hint">Progress: ${pct}%${gen !== null && gen !== undefined ? ` (GA generation ${gen})` : ''}</p>
+      ${extra}
+    </div>
+  `;
+}
+
+function renderStep6Generate() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const help = guide.help;
+
+  const rec = tt.recommendation;
+  const recBanner = rec
+    ? `<div class="alert alert-info"><div><strong>Auto solver:</strong> ${esc(rec.method_name)} — ${esc(rec.reason)}</div></div>`
+    : '';
+
+  const methodRadios = METHODS.map(
+    ([val, lbl]) => `
+    <label class="radio-card">
+      <input type="radio" name="tt-method" value="${val}" ${tt.method === val ? 'checked' : ''}>
+      <span>${esc(lbl)}</span>
+    </label>
+  `
+  ).join('');
+
+  return `
+    ${recBanner}
+    <form class="card" id="tt-form-generate">
+      <div class="field">
+        <span class="field-label">What do you want to do?</span>
+        <div class="radio-group">
+          <label class="radio-card">
+            <input type="radio" name="tt-mode" value="generate" ${tt.mode === 'generate' ? 'checked' : ''}>
+            <span>Generate a new timetable</span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="tt-mode" value="upload" ${tt.mode === 'upload' ? 'checked' : ''}>
+            <span>Check my own timetable</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="tt-upload-own-box" ${tt.mode === 'upload' ? '' : 'hidden'}>
+        ${renderDropzone({
+          id: 'tt-upload-file',
+          label: 'Your timetable (.csv or .xlsx)',
+          accept: '.csv,.xlsx',
+          required: true,
+          templateHref: '/api/templates/timetable_upload.csv',
+          templateName: 'timetable_upload.csv',
+          hint: help.timetable_file[1],
+        })}
+      </div>
+
+      <details class="accordion">
+        <summary>Advanced options (solver, time limit &amp; seed)</summary>
+        <div class="accordion-body">
+          <div class="field">
+            <span class="field-label">Method</span>
+            <div class="radio-group">${methodRadios}</div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label class="field-label" for="tt-time-limit">Time limit (seconds)</label>
+              ${renderNumberStepper({ id: 'tt-time-limit', value: tt.timeLimit, min: 5, max: 600, step: 5 })}
+              <span class="field-hint">${esc(help.time_limit[1])}</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="tt-seed">GA seed</label>
+              ${renderNumberStepper({ id: 'tt-seed', value: tt.seed, min: 0, step: 1 })}
+              <span class="field-hint">${esc(help.seed[1])}</span>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div id="tt-generate-errors"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="tt-generate-btn">
+          ${tt.mode === 'upload' ? 'Check timetable' : 'Generate'}
+        </button>
+      </div>
+    </form>
+    <div id="tt-job-panel">${renderJobPanelHtml(tt.job)}</div>
+  `;
+}
+
+function renderStep7Review() {
+  const tt = store.tt;
+  const guide = store.bootstrap.guide;
+  const entries = tt.timetable || [];
+  const meta = tt.resultMeta || { method: 'mrv_fc', duration_seconds: 0 };
+
+  const distinctDays = new Set(entries.map((e) => e.date)).size;
+  const kpis = [
+    ['Method', humanMethodName(meta.method)],
+    ['Time', `${Number(meta.duration_seconds || 0).toFixed(2)} s`],
+    ['Days used', String(distinctDays)],
+    ['Exams', String(entries.length)],
+    ['Clashes fixed', String(tt.fixedCount)],
+  ];
+
+  const clashCount = Math.max(tt.clashes.length, tt.violations.length);
+  const outcomeText = tt.verified ? 'Verified' : `not verified (${clashCount} clash(es) remain)`;
+
+  const statusBanner = tt.verified
+    ? `<div class="alert alert-ok"><div><strong>${esc(guide.msg.tt_all_good)}</strong></div></div>`
+    : `<div class="alert alert-error"><div><strong>Timetable — not verified (${clashCount} clash(es))</strong></div></div>`;
+
+  const slotPills = (tt.daySlots || [])
+    .map((s, i) => `<span class="slot-pill">S${i + 1} · ${esc(s.start)}</span>`)
+    .join('');
+
+  const clashCodes = new Set(tt.clashes.map((c) => c.course_code));
+  const sortedDays = Array.from(new Set(entries.map((e) => e.date))).sort();
+
+  const dayCardsHtml = sortedDays
+    .map((day) => {
+      const dayEntries = entries
+        .filter((e) => e.date === day)
+        .sort((a, b) => a.start.localeCompare(b.start) || a.course_code.localeCompare(b.course_code));
+      const { weekday } = formatDateWithWeekday(day);
+      const dayStudents = dayEntries.reduce((acc, e) => acc + Number(e.student_count || 0), 0);
+      const hasClash = dayEntries.some((e) => clashCodes.has(e.course_code));
+      const hasMoved = dayEntries.some((e) => e.pinned);
+      const badge = hasClash
+        ? severityBadge('hard', 'Clash')
+        : hasMoved
+        ? severityBadge('soft', 'Edited')
+        : '';
+
+      const rows = dayEntries
+        .map((e) => {
+          const dateOpts = (tt.dateOptions || [])
+            .map(
+              (d) => `<option value="${esc(d)}" ${d === e.date ? 'selected' : ''}>${esc(d)}</option>`
+            )
+            .join('');
+          const sessOpts = (tt.sessionOptions || [1])
+            .map(
+              (n) =>
+                `<option value="${n}" ${n === Number(e.session_index) + 1 ? 'selected' : ''}>S${n}</option>`
+            )
+            .join('');
+          return `
+            <tr>
+              <td><select class="select select-sm tt-move-date" data-course="${esc(e.course_code)}" data-orig-sess="${Math.max(0, Number(e.session_index))}">${dateOpts}</select></td>
+              <td><select class="select select-sm tt-move-sess" data-course="${esc(e.course_code)}" data-orig-date="${esc(e.date)}">${sessOpts}</select></td>
+              <td>${esc(e.start)}</td>
+              <td>${esc(e.end)}</td>
+              <td><strong>${esc(e.course_code)}</strong></td>
+              <td>${Number(e.student_count)}</td>
+              <td>${e.pinned ? severityBadge('soft', 'Moved') : '—'}</td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="day-card">
+          <div class="day-banner">
+            <div class="day-title">${esc(day)} (${esc(weekday)})</div>
+            <div class="day-meta">
+              <span>${dayEntries.length} exam(s) · ${dayStudents} student seats</span>
+              ${badge}
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr><th>Date</th><th>Session</th><th>Start</th><th>End</th><th>Course</th><th>Students</th><th>Moved</th></tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const hasPinned = entries.some((e) => e.pinned) && tt.originalTimetable;
+
+  const skippedHtml =
+    tt.skipped && tt.skipped.length
+      ? `<div class="alert alert-warn"><span>${esc(guide.msg.tt_skipped + tt.skipped.join(', '))}</span></div>`
+      : '';
+
+  let clashesHtml = '';
+  if (tt.clashes && tt.clashes.length) {
+    const cards = tt.clashes
+      .map((item, idx) => {
+        const opts = [
+          ...(item.valid_slots || []).map(
+            (s) =>
+              `<option value="${esc(s.date)}::${s.session_index}">${esc(s.label)}</option>`
+          ),
+          `<option value="skip">${esc(guide.skip_option)}</option>`,
+        ].join('');
+        return `
+          <div class="clash-card">
+            <div>
+              ${severityBadge('hard', item.rule)}
+              <strong>${esc(item.course_code)}:</strong> ${esc(item.detail)}
+            </div>
+            ${!item.valid_slots?.length ? `<p class="field-hint">${esc(guide.no_valid_slot)}</p>` : ''}
+            <div class="clash-controls">
+              <select class="select select-sm" id="tt-clash-pick-${idx}">${opts}</select>
+              <button type="button" class="btn btn-primary btn-sm tt-apply-clash-btn" data-idx="${idx}" data-course="${esc(item.course_code)}">Apply</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    clashesHtml = `
+      <div class="card">
+        <h3>${esc(guide.msg.tt_clashes_heading)}</h3>
+        <p class="field-hint">${esc(guide.clash_help)}</p>
+        ${cards}
+      </div>
+    `;
+  } else if (tt.violations && tt.violations.length) {
+    clashesHtml = `
+      <div class="card">
+        <div class="alert alert-error"><span>${esc(guide.msg.tt_verifier_breaks)}</span></div>
+        ${tt.violations
+          .slice(0, 5)
+          .map((v) => `<p class="field-hint">${esc(v.message || v.detail || JSON.stringify(v))}</p>`)
+          .join('')}
+      </div>
+    `;
+  }
+
+  const today = store.bootstrap.today;
+  const downloadsHtml = tt.verified
+    ? `
+      <div class="card">
+        <div class="card-header-row">
+          <h3>Download your files</h3>
+          <button type="button" class="btn btn-primary" id="tt-send-seating-btn">Send to Seating &rarr;</button>
+        </div>
+        <div class="download-list">
+          <div class="download-row">
+            <strong>Timetable Schedule (Excel — all days)</strong>
+            <button type="button" class="btn btn-secondary btn-sm tt-dl-btn" data-fmt="schedule_xlsx" data-name="timetable_schedule_${today}.xlsx">Download .xlsx</button>
+          </div>
+          <div class="download-row">
+            <strong>Timetable Visual Report (PDF)</strong>
+            <button type="button" class="btn btn-secondary btn-sm tt-dl-btn" data-fmt="pdf" data-name="timetable_${today}.pdf">Download .pdf</button>
+          </div>
+        </div>
+      </div>
+    `
+    : `<div class="alert alert-info"><span>${esc(guide.msg.tt_xlsx_later)}</span></div>`;
+
+  return `
+    ${renderKpiCards(kpis)}
+    <div class="card">
+      <strong>What happened</strong>
+      <p class="field-hint">
+        Method: ${esc(humanMethodName(meta.method))} · Time: ${Number(meta.duration_seconds || 0).toFixed(2)} s ·
+        Outcome: ${esc(outcomeText)} · Worker: ${esc(tt.workerId || 'local-worker')}.
+      </p>
+      <p class="field-hint">
+        Clashes found: ${tt.checkCount} · Clashes fixed: ${tt.fixedCount} · Exams skipped: ${tt.skipped.length}.
+      </p>
+    </div>
+    ${statusBanner}
+    <div class="review-split">
+      <div class="card">
+        <div class="panel-header-bar">
+          <h3>Calendar grid</h3>
+        </div>
+        ${renderCalendarGrid(entries, tt.colors || {})}
+      </div>
+      <div class="card">
+        <div class="panel-header-bar">
+          <h3>Schedule table</h3>
+          ${hasPinned ? `<button type="button" class="btn btn-outline btn-sm" id="tt-reset-edits-btn">Reset edits</button>` : ''}
+        </div>
+        <p class="field-hint">Broken by exam day. Change Date or Session to move an exam — visuals and checks update automatically.</p>
+        ${slotPills ? `<div class="slot-strip">${slotPills}</div>` : ''}
+        ${dayCardsHtml}
+      </div>
+    </div>
+    ${skippedHtml}
+    ${clashesHtml}
+    ${downloadsHtml}
+  `;
+}
+
+function attachStepHandlers(container) {
+  const tt = store.tt;
+  const rerender = () => renderTimetableView(container);
+  initNumberSteppers(container);
+  initDropzones(container);
+
+  container.querySelectorAll('[data-step-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!btn.classList.contains('step-clickable')) return;
+      const target = Number(btn.getAttribute('data-step-jump'));
+      if (target >= 1 && target <= 7) {
+        stopPolling();
+        tt.step = target;
+        rerender();
+      }
+    });
+  });
+
+  const startOverBtn = document.getElementById('tt-start-over-btn');
+  if (startOverBtn) {
+    startOverBtn.addEventListener('click', () => {
+      confirmModal({
+        title: 'Confirm: Start over',
+        body: 'Start over in Timetable Scheduler? Current inputs and results on this page will be cleared.',
+        confirmLabel: 'Yes, start over',
+        danger: true,
+        onConfirm: startOverTimetable,
+      });
+    });
+  }
+
+  ['tt-sample-shortcut-1', 'tt-sample-shortcut-4', 'tt-sample-shortcut-5'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', () => promptLoadSample(rerender));
+  });
+
+  document.getElementById('wizard-back-btn')?.addEventListener('click', () => {
+    stopPolling();
+    tt.step = Math.max(1, tt.step - 1);
+    rerender();
+  });
+
+  document.getElementById('wizard-next-btn')?.addEventListener('click', async () => {
+    stopPolling();
+    tt.step = Math.min(7, tt.step + 1);
+    if (tt.step === 5 && tt.inputs) {
+      try {
+        const res = await apiJson('/api/timetable/readiness', {
+          method: 'POST',
+          body: JSON.stringify({
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            time_limit_seconds: tt.timeLimit,
+          }),
+        });
+        tt.readiness = res.items || [];
+        tt.recommendation = res.recommendation || null;
+        tt.valid[5] = true;
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    } else if (tt.step === 6 && tt.inputs && !tt.recommendation) {
+      try {
+        const res = await apiJson('/api/timetable/readiness', {
+          method: 'POST',
+          body: JSON.stringify({
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            time_limit_seconds: tt.timeLimit,
+          }),
+        });
+        tt.recommendation = res.recommendation || null;
+      } catch {
+        // non-fatal
+      }
+    }
+    rerender();
+  });
+
+  // Step 1
+  const formDates = document.getElementById('tt-form-dates');
+  if (formDates) {
+    formDates.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = document.getElementById('tt-start-date').value;
+      const end = document.getElementById('tt-end-date').value;
+      const wk = document.getElementById('tt-weekends').checked;
+      const msg = document.getElementById('tt-dates-msg');
+      if (end < s) {
+        tt.valid[1] = false;
+        msg.innerHTML = `<div class="alert alert-error"><span>${esc(store.bootstrap.guide.msg.tt_last_before_first)}</span></div>`;
+        return;
+      }
+      const chosen = datesBetween(s, end, wk);
+      if (!chosen.length) {
+        tt.valid[1] = false;
+        msg.innerHTML = `<div class="alert alert-error"><span>${esc(store.bootstrap.guide.msg.tt_no_weekday)}</span></div>`;
+        return;
+      }
+      if (JSON.stringify(chosen) !== JSON.stringify(tt.dates)) {
+        resetTimetableResults();
+      }
+      tt.dates = chosen;
+      tt.valid[1] = true;
+      rerender();
+    });
+  }
+
+  // Step 2
+  const formTimes = document.getElementById('tt-form-times');
+  if (formTimes) {
+    formTimes.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const dayStart = document.getElementById('tt-day-start').value;
+      const dayEnd = document.getElementById('tt-day-end').value;
+      const wait = Number(document.getElementById('tt-wait').value);
+      const alpha = Number(document.getElementById('tt-alpha').value);
+      const beta = Number(document.getElementById('tt-beta').value);
+      const msg = document.getElementById('tt-times-msg');
+      if (dayEnd <= dayStart) {
+        tt.valid[2] = false;
+        msg.innerHTML = `<div class="alert alert-error"><span>${esc(store.bootstrap.guide.msg.tt_day_before_start)}</span></div>`;
+        return;
+      }
+      const changed = dayStart !== tt.dayStart || dayEnd !== tt.dayEnd || wait !== tt.waitMinutes;
+      const weightsChanged = alpha !== tt.alpha || beta !== tt.beta;
+      tt.dayStart = dayStart;
+      tt.dayEnd = dayEnd;
+      tt.waitMinutes = wait;
+      tt.alpha = alpha;
+      tt.beta = beta;
+      if (changed || weightsChanged) resetTimetableResults();
+      if (changed) tt.valid[5] = false;
+      tt.valid[2] = true;
+      rerender();
+    });
+  }
+
+  // Step 3
+  const coursesTbody = document.getElementById('tt-courses-tbody');
+  if (coursesTbody) {
+    const readCoursesRows = () =>
+      Array.from(coursesTbody.querySelectorAll('tr')).map((tr) => ({
+        course_code: tr.querySelector('.tt-course-code').value.trim(),
+        duration_minutes: tr.querySelector('.tt-course-dur').value.trim(),
+      }));
+
+    document.getElementById('tt-add-course-btn')?.addEventListener('click', () => {
+      tt.courses = [...readCoursesRows(), { course_code: '', duration_minutes: 120 }];
+      rerender();
+    });
+
+    coursesTbody.querySelectorAll('.tt-del-course-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-row'));
+        const rows = readCoursesRows();
+        rows.splice(idx, 1);
+        tt.courses = rows;
+        rerender();
+      });
+    });
+
+    document.getElementById('tt-form-courses').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uploadedCourseFiles = getDropzoneFiles('tt-courses-file');
+      const errBox = document.getElementById('tt-courses-errors');
+      try {
+        let res;
+        if (uploadedCourseFiles.length > 0) {
+          const fd = new FormData();
+          fd.append('file', uploadedCourseFiles[0]);
+          res = await apiJson('/api/timetable/validate-courses', { method: 'POST', body: fd });
+        } else {
+          res = await apiJson('/api/timetable/validate-courses', {
+            method: 'POST',
+            body: JSON.stringify({ courses: readCoursesRows() }),
+          });
+        }
+        if (!res.valid) {
+          tt.valid[3] = false;
+          errBox.innerHTML = renderErrorsTable(res.errors);
+          return;
+        }
+        clearDropzones(['tt-courses-file']);
+        const prevJson = JSON.stringify(tt.courses);
+        tt.courses = res.courses;
+        if (JSON.stringify(tt.courses) !== prevJson) {
+          tt.inputs = null;
+          tt.valid[4] = false;
+          tt.valid[5] = false;
+          resetTimetableResults();
+        }
+        tt.sessionPreview = await apiJson('/api/timetable/session-preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            day_start: tt.dayStart,
+            day_end: tt.dayEnd,
+            wait_minutes: tt.waitMinutes,
+            courses: tt.courses,
+          }),
+        });
+        tt.valid[3] = true;
+        rerender();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  // Step 4
+  const formStudents = document.getElementById('tt-form-students');
+  if (formStudents) {
+    formStudents.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const sFile = getDropzoneFiles('tt-students-file')[0];
+      const attFiles = getDropzoneFiles('tt-attendance-files');
+      const bFile = getDropzoneFiles('tt-buildings-file')[0];
+      const rFile = getDropzoneFiles('tt-rooms-file')[0];
+      const blFile = getDropzoneFiles('tt-blocked-file')[0];
+
+      if (!sFile && !attFiles.length && !bFile && !rFile && !blFile && tt.inputs) {
+        showToast(store.bootstrap.guide.msg.no_new_files, 'info');
+        tt.valid[4] = true;
+        rerender();
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('courses_json', JSON.stringify(tt.courses));
+      if (tt.inputs) fd.append('existing_inputs_json', JSON.stringify(tt.inputs));
+      if (sFile) fd.append('students', sFile);
+      attFiles.forEach((f) => fd.append('attendance', f));
+      if (bFile) fd.append('buildings', bFile);
+      if (rFile) fd.append('rooms', rFile);
+      if (blFile) fd.append('blocked', blFile);
+
+      try {
+        const res = await apiJson('/api/timetable/upload-data', { method: 'POST', body: fd });
+        if (res.needs_clean_confirm) {
+          tt.cleanPending = res;
+          tt.errors = [];
+          tt.valid[4] = false;
+        } else if (!res.valid) {
+          tt.cleanPending = null;
+          tt.errors = res.errors || [];
+          tt.inputs = null;
+          tt.valid[4] = false;
+          tt.valid[5] = false;
+        } else {
+          tt.cleanPending = null;
+          tt.errors = [];
+          tt.inputs = res.inputs;
+          tt.valid[4] = true;
+          clearDropzones([
+            'tt-students-file',
+            'tt-attendance-files',
+            'tt-buildings-file',
+            'tt-rooms-file',
+            'tt-blocked-file',
+          ]);
+          resetTimetableResults();
+        }
+        rerender();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  document.getElementById('tt-apply-fixes-btn')?.addEventListener('click', async () => {
+    if (!tt.cleanPending) return;
+    try {
+      const res = await apiJson('/api/timetable/confirm-cleaned', {
+        method: 'POST',
+        body: JSON.stringify({
+          cleaned_tables: tt.cleanPending.cleaned_tables,
+          courses: tt.courses,
+          name_errors: tt.cleanPending.name_errors || [],
+        }),
+      });
+      tt.cleanPending = null;
+      if (!res.valid) {
+        tt.errors = res.errors || [];
+        tt.inputs = null;
+        tt.valid[4] = false;
+      } else {
+        tt.errors = [];
+        tt.inputs = res.inputs;
+        tt.valid[4] = true;
+        clearDropzones([
+          'tt-students-file',
+          'tt-attendance-files',
+          'tt-buildings-file',
+          'tt-rooms-file',
+          'tt-blocked-file',
+        ]);
+        resetTimetableResults();
+        showToast('Formatting fixes applied and files validated.', 'ok');
+      }
+      rerender();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // Step 5
+  const formReady = document.getElementById('tt-form-readiness');
+  if (formReady) {
+    formReady.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const gap = Number(document.getElementById('tt-gap').value);
+      const maxC = Number(document.getElementById('tt-max-courses').value);
+      if (gap !== tt.gap || maxC !== tt.maxCoursesPerRoom) {
+        resetTimetableResults();
+      }
+      tt.gap = gap;
+      tt.maxCoursesPerRoom = maxC;
+      try {
+        const res = await apiJson('/api/timetable/readiness', {
+          method: 'POST',
+          body: JSON.stringify({
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            time_limit_seconds: tt.timeLimit,
+          }),
+        });
+        tt.readiness = res.items || [];
+        tt.recommendation = res.recommendation || null;
+        tt.valid[5] = true;
+        rerender();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  // Step 6
+  const formGen = document.getElementById('tt-form-generate');
+  if (formGen) {
+    formGen.querySelectorAll('input[name="tt-mode"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        tt.mode = r.value;
+        document.getElementById('tt-upload-own-box').hidden = tt.mode !== 'upload';
+        document.getElementById('tt-generate-btn').textContent =
+          tt.mode === 'upload' ? 'Check timetable' : 'Generate';
+      });
+    });
+
+    formGen.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      tt.mode = formGen.querySelector('input[name="tt-mode"]:checked').value;
+      tt.method = formGen.querySelector('input[name="tt-method"]:checked').value;
+      tt.timeLimit = Number(document.getElementById('tt-time-limit').value);
+      tt.seed = Number(document.getElementById('tt-seed').value);
+      const errBox = document.getElementById('tt-generate-errors');
+
+      if (tt.mode === 'upload') {
+        const file = getDropzoneFiles('tt-upload-file')[0];
+        if (!file) {
+          errBox.innerHTML = `<div class="alert alert-error"><span>${esc(store.bootstrap.guide.msg.tt_upload_first)}</span></div>`;
+          return;
+        }
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('inputs_json', JSON.stringify(tt.inputs));
+        fd.append('settings_json', JSON.stringify(currentSettingsPayload()));
+        try {
+          const res = await apiJson('/api/timetable/check-upload', { method: 'POST', body: fd });
+          if (!res.valid) {
+            errBox.innerHTML = renderErrorsTable(res.errors);
+            return;
+          }
+          clearDropzones(['tt-upload-file']);
+          tt.timetable = res.timetable;
+          tt.originalTimetable = structuredClone(res.timetable);
+          tt.skipped = res.skipped || [];
+          tt.clashes = res.clashes || [];
+          tt.violations = res.violations || [];
+          tt.verified = Boolean(res.verified);
+          tt.colors = res.colors || {};
+          tt.daySlots = res.day_slots || [];
+          tt.dateOptions = res.date_options || [];
+          tt.sessionOptions = res.session_options || [];
+          tt.checkCount = res.check_count || 0;
+          tt.fixedCount = 0;
+          tt.workerId = 'in-process-check';
+          tt.resultMeta = { method: res.method, duration_seconds: 0.0, outcome: tt.verified ? 'verified' : 'not_verified' };
+          tt.valid[6] = true;
+          tt.valid[7] = tt.verified;
+          tt.step = 7;
+          if (tt.verified) {
+            store.handoffTimetable = tt.timetable;
+            store.handoffInputs = tt.inputs;
+          }
+          rerender();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+        return;
+      }
+
+      // Generate queued job
+      try {
+        const res = await apiJson('/api/timetable/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            method: tt.method,
+            time_limit_seconds: tt.timeLimit,
+            seed: tt.seed,
+          }),
+        });
+        tt.activeRunId = res.run_id;
+        tt.job = res.job;
+        window.dispatchEvent(new CustomEvent('sep:status-update'));
+        const url = new URL(window.location.href);
+        url.searchParams.set('run', res.run_id);
+        url.hash = '#timetable';
+        history.replaceState(null, '', url.toString());
+        rerender();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    // Live 1s polling when pending/running
+    if (tt.activeRunId && tt.job && (tt.job.status === 'pending' || tt.job.status === 'running')) {
+      stopPolling();
+      store.pollTimer = setInterval(async () => {
+        try {
+          const data = await apiJson(`/api/jobs/${encodeURIComponent(tt.activeRunId)}`);
+          tt.job = data.job;
+          const panel = document.getElementById('tt-job-panel');
+          if (panel) panel.innerHTML = renderJobPanelHtml(tt.job);
+          if (tt.job.status === 'done' || tt.job.status === 'failed') {
+            stopPolling();
+            window.dispatchEvent(new CustomEvent('sep:status-update'));
+            if (tt.job.status === 'done' && tt.job.outcome === 'success') {
+              await restoreTimetableRun(tt.activeRunId);
+              rerender();
+            }
+          }
+        } catch {
+          stopPolling();
+        }
+      }, 1000);
+    }
+  }
+
+  // Step 7 handlers
+  const applyMove = async (courseCode, choice) => {
+    try {
+      const res = await apiJson('/api/timetable/move', {
+        method: 'POST',
+        body: JSON.stringify({
+          inputs: tt.inputs,
+          settings: currentSettingsPayload(),
+          timetable: tt.timetable,
+          skipped: tt.skipped,
+          course_code: courseCode,
+          choice,
+        }),
+      });
+      if (!tt.originalTimetable) tt.originalTimetable = structuredClone(tt.timetable);
+      tt.timetable = res.timetable;
+      tt.skipped = res.skipped || [];
+      tt.clashes = res.clashes || [];
+      tt.violations = res.violations || [];
+      tt.verified = Boolean(res.verified);
+      tt.colors = res.colors || {};
+      tt.daySlots = res.day_slots || [];
+      tt.dateOptions = res.date_options || [];
+      tt.sessionOptions = res.session_options || [];
+      tt.fixedCount += 1;
+      tt.valid[7] = tt.verified;
+      if (tt.verified) {
+        store.handoffTimetable = tt.timetable;
+        store.handoffInputs = tt.inputs;
+      } else {
+        store.handoffTimetable = null;
+        store.handoffInputs = null;
+      }
+      rerender();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  container.querySelectorAll('.tt-move-date').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const code = sel.getAttribute('data-course');
+      const sess = Number(sel.getAttribute('data-orig-sess'));
+      applyMove(code, { date: sel.value, session_index: sess });
+    });
+  });
+
+  container.querySelectorAll('.tt-move-sess').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const code = sel.getAttribute('data-course');
+      const day = sel.getAttribute('data-orig-date');
+      applyMove(code, { date: day, session_index: Number(sel.value) - 1 });
+    });
+  });
+
+  container.querySelectorAll('.tt-apply-clash-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-idx'));
+      const code = btn.getAttribute('data-course');
+      const val = document.getElementById(`tt-clash-pick-${idx}`).value;
+      if (val === 'skip') {
+        applyMove(code, 'skip');
+      } else {
+        const [d, s] = val.split('::');
+        applyMove(code, { date: d, session_index: Number(s) });
+      }
+    });
+  });
+
+  document.getElementById('tt-reset-edits-btn')?.addEventListener('click', async () => {
+    if (!tt.originalTimetable) return;
+    tt.timetable = structuredClone(tt.originalTimetable);
+    tt.skipped = [];
+    tt.fixedCount = 0;
+    try {
+      const res = await apiJson('/api/timetable/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({
+          inputs: tt.inputs,
+          settings: currentSettingsPayload(),
+          timetable: tt.timetable,
+          skipped: [],
+        }),
+      });
+      tt.clashes = res.clashes || [];
+      tt.violations = res.violations || [];
+      tt.verified = Boolean(res.verified);
+      tt.colors = res.colors || {};
+      tt.valid[7] = tt.verified;
+      if (tt.verified) {
+        store.handoffTimetable = tt.timetable;
+        store.handoffInputs = tt.inputs;
+      }
+      rerender();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  container.querySelectorAll('.tt-dl-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fmt = btn.getAttribute('data-fmt');
+      const name = btn.getAttribute('data-name');
+      try {
+        await downloadFilePost(
+          `/api/timetable/export/${encodeURIComponent(fmt)}`,
+          {
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            timetable: tt.timetable,
+            skipped: tt.skipped,
+            method: tt.resultMeta?.method || 'mrv_fc',
+            duration_seconds: tt.resultMeta?.duration_seconds || 0,
+          },
+          name
+        );
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  document.getElementById('tt-send-seating-btn')?.addEventListener('click', () => {
+    store.handoffTimetable = tt.timetable;
+    store.handoffInputs = tt.inputs;
+    window.location.hash = '#seating';
+  });
+}
+
+export function renderTimetableView(container) {
+  const tt = store.tt;
+  const stepsMeta = store.bootstrap.guide.timetable_steps;
+  if (tt.step === 7 && (!tt.timetable || !tt.inputs)) {
+    tt.step = 6;
+  }
+
+  const renderers = {
+    1: renderStep1Dates,
+    2: renderStep2Times,
+    3: renderStep3Courses,
+    4: renderStep4Students,
+    5: renderStep5Readiness,
+    6: renderStep6Generate,
+    7: renderStep7Review,
+  };
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1>Timetable Scheduler</h1>
+        <p class="page-header-subtitle">Build and verify clash-free exam schedules across dates, sessions, and rooms.</p>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" id="tt-start-over-btn">Start over</button>
+    </div>
+    ${renderStepper(tt.step, stepsMeta, tt.valid)}
+    ${renderStepHeader(stepsMeta, tt.step)}
+    ${renderers[tt.step]()}
+    ${renderNavButtons('tt', Boolean(tt.valid[tt.step]))}
+  `;
+
+  attachStepHandlers(container);
+}

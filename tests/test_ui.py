@@ -317,8 +317,10 @@ def test_sample_data_end_to_end_queued_both_tools_and_run_restore():
     assert at.session_state["tt_step"] == 7
     assert find_button(at, "Next") is None
     tt_labels = " ".join(download_labels(at)).lower()
+    assert re.search(r"timetable_schedule_\d{4}-\d{2}-\d{2}\.xlsx", tt_labels)
     assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.xlsx", tt_labels)
     assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.csv", tt_labels)
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.pdf", tt_labels)
     assert "run_report.txt" not in tt_labels
     assert at.session_state["handoff_timetable"]
 
@@ -343,6 +345,7 @@ def test_sample_data_end_to_end_queued_both_tools_and_run_restore():
     assert at.session_state["se_step"] == 7
     se_labels = " ".join(download_labels(at)).lower()
     assert re.search(r"seating_\d{4}-\d{2}-\d{2}\.xlsx", se_labels)
+    assert re.search(r"seating_\d{4}-\d{2}-\d{2}\.pdf", se_labels)
     assert "run_report.txt" not in se_labels
     assert "room schedule" in page_text(at)
     assert "student seats" in page_text(at)
@@ -369,6 +372,112 @@ def test_sample_data_end_to_end_queued_both_tools_and_run_restore():
     restored_labels = " ".join(download_labels(restored)).lower()
     assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.xlsx", restored_labels)
     assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.csv", restored_labels)
+    assert re.search(r"timetable_\d{4}-\d{2}-\d{2}\.pdf", restored_labels)
+
+
+def test_step7_day_broken_editable_table_updates_visuals_and_reset():
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+    at.switch_page(TT_PAGE)
+    at.run()
+    click_next_until(at, "tt_step", 6)
+    choose_mrv(at, "tt_method")
+    set_time_limit(at, "tt_time_limit", 15)
+    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
+    tt_run_id = at.session_state["tt_active_run_id"]
+    assert wait_for_job_done(tt_run_id, timeout=30.0)["outcome"] == "success"
+    at.run(timeout=TIMEOUT)
+    assert at.session_state["tt_step"] == 7
+
+    tt_before = list(at.session_state["tt_timetable"])
+    distinct_days = sorted({e.date for e in tt_before})
+    # One editable table per changing day
+    assert len(at.data_editor) == len(distinct_days)
+
+    # Pick the first day's editor and move its first course to session 2 on the same day
+    first_day = distinct_days[0]
+    first_course = sorted(
+        (e for e in tt_before if e.date == first_day),
+        key=lambda e: (e.start, e.course_code),
+    )[0]
+    target_session = 2 if first_course.session_index == 0 else 1
+    rev = int(at.session_state["tt_editor_rev"])
+    editor_key = f"tt_day_editor_{first_day.isoformat()}_{rev}"
+    at.session_state[editor_key] = {
+        "edited_rows": {0: {"Session": target_session}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+
+    tt_after = list(at.session_state["tt_timetable"])
+    moved = [e for e in tt_after if e.course_code == first_course.course_code][0]
+    assert moved.session_index == target_session - 1
+    assert moved.pinned is True
+    assert at.session_state["tt_fixed_count"] >= 1
+    # Calendar grid reflects the new session row for that course
+    cal_html = "".join(html_pieces(at))
+    assert f"S{target_session}" in cal_html
+
+    # Reset manual edits restores the original schedule
+    find_button(at, "Reset edits").click().run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    tt_reset = list(at.session_state["tt_timetable"])
+    restored_entry = [e for e in tt_reset if e.course_code == first_course.course_code][0]
+    assert restored_entry.session_index == first_course.session_index
+    assert restored_entry.pinned is False
+
+
+def test_seating_step7_day_broken_editable_table_updates_and_reset():
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+    at.switch_page(TT_PAGE)
+    at.run()
+    click_next_until(at, "tt_step", 6)
+    choose_mrv(at, "tt_method")
+    set_time_limit(at, "tt_time_limit", 15)
+    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
+    tt_run_id = at.session_state["tt_active_run_id"]
+    assert wait_for_job_done(tt_run_id, timeout=30.0)["outcome"] == "success"
+    at.run(timeout=TIMEOUT)
+
+    at.switch_page(SE_PAGE)
+    at.run()
+    click_next_until(at, "se_step", 6)
+    choose_mrv(at, "se_method")
+    set_time_limit(at, "se_time_limit", 15)
+    find_button(at, "Generate seating", exact=False).click().run(timeout=TIMEOUT)
+    se_run_id = at.session_state["se_active_run_id"]
+    assert wait_for_job_done(se_run_id, timeout=30.0)["outcome"] == "success"
+    at.run(timeout=TIMEOUT)
+    assert at.session_state["se_step"] == 7
+
+    seats_before = list(at.session_state["se_result"].plan)
+    distinct_days = sorted({s.date for s in seats_before})
+    assert len(at.data_editor) == len(distinct_days)
+
+    # Edit row 0 of the first day's Student seats table to seat 99 (triggers S2 violation & withholds downloads)
+    first_day = distinct_days[0]
+    rev = int(at.session_state["se_editor_rev"])
+    editor_key = f"se_day_editor_{first_day.isoformat()}_{rev}"
+    at.session_state[editor_key] = {
+        "edited_rows": {0: {"Seat": 99}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    assert "not verified" in page_text(at)
+    result_downloads = [lbl for lbl in download_labels(at) if not lbl.startswith("Template:")]
+    assert result_downloads == []
+
+    # Reset edits restores verified state and both Excel + PDF downloads
+    find_button(at, "Reset edits").click().run(timeout=TIMEOUT)
+    assert not at.exception, [e.value for e in at.exception]
+    se_labels = " ".join(download_labels(at)).lower()
+    assert re.search(r"seating_\d{4}-\d{2}-\d{2}\.xlsx", se_labels)
+    assert re.search(r"seating_\d{4}-\d{2}-\d{2}\.pdf", se_labels)
 
 
 def test_failed_run_offers_zero_downloads_and_busy_disables_generate():
@@ -413,4 +522,36 @@ def test_failed_run_offers_zero_downloads_and_busy_disables_generate():
     at.run()
     gen_btn = find_button(at, "Generate", exact=False)
     assert gen_btn is not None and gen_btn.disabled
+
+
+def test_auto_method_selection_runs_both_tools_without_manual_choice():
+    at = new_app()
+    find_button(at, "Load sample data").click().run()
+
+    # Timetable Scheduler defaults to Auto and displays recommendation
+    at.switch_page(TT_PAGE)
+    at.run()
+    click_next_until(at, "tt_step", 6)
+    assert "auto solver:" in page_text(at)
+    assert at.session_state["tt_method_label"] == "Auto (best for dataset)"
+    find_button(at, "Generate", exact=False).click().run(timeout=TIMEOUT)
+    tt_run_id = at.session_state["tt_active_run_id"]
+    tt_job = wait_for_job_done(tt_run_id, timeout=30.0)
+    assert tt_job["outcome"] == "success"
+    assert tt_job["method"] in ("plain", "mrv_fc", "ga")
+
+    at.run(timeout=TIMEOUT)
+    assert at.session_state["tt_step"] == 7
+
+    # Seating Arrangement defaults to Auto and displays recommendation
+    at.switch_page(SE_PAGE)
+    at.run()
+    click_next_until(at, "se_step", 6)
+    assert "auto solver:" in page_text(at)
+    assert at.session_state["se_method_label"] == "Auto (best for dataset)"
+    find_button(at, "Generate seating", exact=False).click().run(timeout=TIMEOUT)
+    se_run_id = at.session_state["se_active_run_id"]
+    se_job = wait_for_job_done(se_run_id, timeout=30.0)
+    assert se_job["outcome"] == "success"
+    assert se_job["method"] in ("plain", "mrv_fc", "ga")
 

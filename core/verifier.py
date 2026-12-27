@@ -569,7 +569,44 @@ def group_by(rows, key_function):
     return groups
 
 
-def check_s2_coverage(exam_rows, seat_rows, attendance):
+def effective_exam_end(exam, durations=None):
+    """Return exam end time in minutes, falling back to course duration when end <= start."""
+    if exam["end"] > exam["start"]:
+        return exam["end"]
+    if durations and exam["course"] in durations:
+        return exam["start"] + int(durations[exam["course"]])
+    return exam["end"]
+
+
+def resolve_s1_sessions(exam_rows, durations=None):
+    """S1: map each (date, start, course) to its overlapping-window session start.
+
+    Two exams on the same date belong to the same S1 session if their [start, end)
+    windows overlap directly or via a chain of overlaps; the session's start time is
+    the earliest exam start in that merged component.
+    """
+    by_date = {}
+    for exam in exam_rows:
+        eff_end = effective_exam_end(exam, durations)
+        by_date.setdefault(exam["date"], []).append(
+            (exam["start"], eff_end, exam["course"])
+        )
+    s1_starts = {}
+    for day, items in by_date.items():
+        items.sort(key=lambda item: (item[0], item[1], item[2]))
+        cur_start, cur_end, first_course = items[0]
+        s1_starts[(day, cur_start, first_course)] = cur_start
+        for start, eff_end, course in items[1:]:
+            if start < cur_end:
+                cur_end = max(cur_end, eff_end)
+            else:
+                cur_start = start
+                cur_end = eff_end
+            s1_starts[(day, start, course)] = cur_start
+    return s1_starts
+
+
+def check_s2_coverage(exam_rows, seat_rows, attendance, s1_starts=None):
     """S2: every registered student of every timetabled exam is seated exactly once for
     that exam, nobody unregistered is seated, and no seat row belongs to an exam that is
     not in the timetable."""
@@ -577,7 +614,13 @@ def check_s2_coverage(exam_rows, seat_rows, attendance):
     seated = group_by(seat_rows, lambda r: (r["date"], r["start"], r["course"]))
     timetabled = set()
     for exam in exam_rows:
-        key = (exam["date"], exam["start"], exam["course"])
+        expected_start = (
+            s1_starts.get((exam["date"], exam["start"], exam["course"]), exam["start"])
+            if s1_starts is not None
+            else exam["start"]
+        )
+        expected_label = session_label(exam["date"], expected_start)
+        key = (exam["date"], expected_start, exam["course"])
         timetabled.add(key)
         registered = attendance.get(exam["course"], [])
         registered_set = set(registered)
@@ -586,16 +629,16 @@ def check_s2_coverage(exam_rows, seat_rows, attendance):
             counts[seat["roll"]] = counts.get(seat["roll"], 0) + 1
         for roll in registered:
             if counts.get(roll, 0) == 0:
-                violations.append(make_violation("S2", exam["label"], "", (
+                violations.append(make_violation("S2", expected_label, "", (
                     "Student %s is registered for %s but has no seat."
                     % (roll, exam["course"]))))
             elif counts[roll] > 1:
-                violations.append(make_violation("S2", exam["label"], "", (
+                violations.append(make_violation("S2", expected_label, "", (
                     "Student %s has %d seats for %s; exactly one is allowed."
                     % (roll, counts[roll], exam["course"]))))
         for roll in sorted(counts):
             if roll not in registered_set:
-                violations.append(make_violation("S2", exam["label"], "", (
+                violations.append(make_violation("S2", expected_label, "", (
                     "Student %s is seated for %s but is not registered for it."
                     % (roll, exam["course"]))))
     for key in sorted(seated):
@@ -670,20 +713,21 @@ def check_s2_names_match(seat_rows, students):
     return violations
 
 
-def session_end_times(exam_rows):
+def session_end_times(exam_rows, durations=None):
     """Return {(date, start): end} where end is the latest end of the session's exams."""
     ends = {}
     for exam in exam_rows:
         key = (exam["date"], exam["start"])
-        ends[key] = max(ends.get(key, exam["end"]), exam["end"])
+        eff_end = effective_exam_end(exam, durations)
+        ends[key] = max(ends.get(key, eff_end), eff_end)
     return ends
 
 
-def check_s2_room_not_double_booked(seat_rows, exam_rows):
+def check_s2_room_not_double_booked(seat_rows, exam_rows, durations=None):
     """S2: a room is not used by two different sessions whose times overlap on one date
     (two groups of students would need the same seats at the same moment)."""
     violations = []
-    ends = session_end_times(exam_rows)
+    ends = session_end_times(exam_rows, durations)
     rooms_per_session = {}
     for seat in seat_rows:
         key = (seat["date"], seat["start"])
@@ -823,7 +867,7 @@ def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2
     Inputs: raw_inputs (plain dicts; settings may be None), timetable (list of dicts),
     seating (list of dicts), gap (empty rows between occupied rows, S4),
     max_courses_per_room (S3, default 2 — the verifier uses it only for S3 checks).
-    Sessions come from the timetable: same date and start = one session (S1).
+    Sessions come from the timetable via S1 overlapping-window union.
     Timetable rules (T2-T5) are not re-checked here; verify_timetable does that.
     Output: list of violation dicts; empty means verified.
     """
@@ -831,17 +875,19 @@ def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2
     blocked = read_blocked(raw_inputs)
     students = read_students(raw_inputs)
     attendance = read_attendance(raw_inputs)
+    durations = read_durations(raw_inputs)
     accessible = accessible_room_keys(raw_inputs, rooms)
 
     exam_rows, violations = read_timetable_rows(timetable, "S2")
     seat_rows, seat_violations = read_seating_rows(seating)
     violations += seat_violations
 
-    violations += check_s2_coverage(exam_rows, seat_rows, attendance)
+    s1_starts = resolve_s1_sessions(exam_rows, durations)
+    violations += check_s2_coverage(exam_rows, seat_rows, attendance, s1_starts=s1_starts)
     violations += check_s2_one_seat_per_session(seat_rows)
     violations += check_s2_seats_exist_and_free(seat_rows, rooms, blocked)
     violations += check_s2_names_match(seat_rows, students)
-    violations += check_s2_room_not_double_booked(seat_rows, exam_rows)
+    violations += check_s2_room_not_double_booked(seat_rows, exam_rows, durations=durations)
 
     # S3, S4 and S5 look at one room in one session at a time.
     by_room = group_by(seat_rows, lambda r: (r["label"], r["room"]))
