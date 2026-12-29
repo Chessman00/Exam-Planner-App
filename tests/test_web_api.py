@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import threading
@@ -11,6 +12,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import openpyxl
 import pytest
 import uvicorn
 
@@ -158,18 +160,60 @@ def test_static_assets_and_bootstrap(live_server):
     for path in (
         "/static/css/styles.css",
         "/static/js/main.js",
+        "/static/js/ui.js",
         "/static/js/timetable.js",
         "/static/js/seating.js",
         "/assets/fonts/SourceSans3-Regular.woff2",
     ):
         st, _h, data = _http_req(f"{base_url}{path}")
         assert st == 200 and len(data) > 100
+        if path == "/static/js/ui.js":
+            js_txt = data.decode("utf-8")
+            assert "export function shortMethodInfo" in js_txt
+            assert "kpi-value-text" in js_txt
+            assert "kpi-sub" in js_txt
         if path == "/static/js/timetable.js":
             js_txt = data.decode("utf-8")
             assert 'data-fmt="schedule_xlsx"' in js_txt
             assert 'data-fmt="pdf"' in js_txt
             assert 'data-fmt="xlsx"' not in js_txt
             assert 'data-fmt="csv"' not in js_txt
+            assert "<th>Moved</th>" not in js_txt
+            assert "review-split" not in js_txt
+            assert 'data-tt-tab="schedule"' in js_txt
+            assert 'data-tt-tab="rooms"' in js_txt
+            assert "tt-sched-day-select" in js_txt
+            assert "tt-alloc-day-select" in js_txt
+            assert "table-scroll-bounded" in js_txt
+            assert "shortMethodInfo" in js_txt
+        if path == "/static/css/styles.css":
+            css_txt = data.decode("utf-8")
+            assert ".dropzone-grid-2" in css_txt
+            assert ".dropzone-grid-2 > .dz-field" in css_txt
+            assert ".kpi-value-text" in css_txt
+            assert ".kpi-sub" in css_txt
+            assert "align-items: stretch" in css_txt
+            assert "flex: 1 1 auto" in css_txt
+            assert ".table-scroll-bounded" in css_txt
+            assert ".day-filter-bar" in css_txt
+            assert "position: sticky" in css_txt
+        if path == "/static/js/seating.js":
+            js_txt = data.decode("utf-8")
+            assert 'id="se-preview-building"' in js_txt
+            assert 'id="se-preview-floor"' in js_txt
+            assert 'id="se-preview-room"' in js_txt
+            assert "filter-grid-4" in js_txt
+            assert "room-meta-strip" in js_txt
+            assert 'data-fmt="room_schedule_xlsx"' in js_txt
+            assert "se._lastHandoff !== handoff" in js_txt
+            assert "se.timetable !== handoff" not in js_txt
+            assert "se._lastHandoff = store.handoffTimetable || null" in js_txt
+            assert "dropzone-grid-2" in js_txt
+            assert "se-ss-day-select" in js_txt
+            assert "se-rs-day-select" in js_txt
+            assert "se-ss-search" in js_txt
+            assert "table-scroll-bounded" in js_txt
+            assert "shortMethodInfo" in js_txt
 
     st, boot = _http_json(f"{base_url}/api/bootstrap")
     assert st == 200
@@ -259,7 +303,12 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
     assert st == 200
     inputs = sample["inputs"]
     settings = sample["settings"]
+    assert settings["gap"] == 0
+    assert settings["col_gap"] == 1
     assert sample["session_preview"]["per_day"] >= 1
+    assert isinstance(sample.get("sample_timetable"), list)
+    assert len(sample["sample_timetable"]) == len(inputs["courses"])
+    assert len(sample["sample_timetable"]) > 0
 
     # 2. Readiness + Submit Timetable job under session A
     st, ready = _http_json(
@@ -286,6 +335,10 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
     assert st == 200
     assert restored["evaluated"]["verified"] is True
     timetable = restored["evaluated"]["timetable"]
+    assert restored["evaluated"]["rooms_used"] >= 1
+    assert len(restored["evaluated"]["room_allocations"]) >= 1
+    assert all(e.get("section") and e.get("teacher_name") for e in timetable)
+    assert all(e.get("building_display") and e.get("room_display") for e in timetable)
 
     # Verified exports succeed + schedule_xlsx is directly re-uploadable to Seating
     exports = {}
@@ -340,7 +393,7 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
     )
     assert bad_st == 400
 
-    # 3. Seating readiness + Submit Seating job under session B
+    # 3. Seating readiness + Submit Seating job under session B (gap=0, col_gap=1)
     campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
     people = {"students": inputs["students"], "attendance": inputs["attendance"]}
     st, se_ready = _http_json(
@@ -350,7 +403,8 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
             "timetable": timetable,
             "campus": campus,
             "people": people,
-            "gap": 1,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
             "max_courses_per_room": 2,
             "source": "handoff",
         },
@@ -365,7 +419,8 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
             "inputs": se_ready["inputs"],
             "run_timetable": se_ready["run_timetable"],
             "method": "auto",
-            "gap": 1,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
             "max_courses_per_room": 2,
             "time_limit_seconds": 15,
             "seed": 42,
@@ -382,8 +437,42 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
     assert se_restored["evaluated"]["verified"] is True
     assignments = se_restored["evaluated"]["assignments"]
 
-    # Verified seating exports succeed
-    for fmt, magic in (("xlsx", b"PK"), ("pdf", b"%PDF")):
+    # Every room in every session must respect col_gap=1 (c_{i+1} - c_i >= 2)
+    by_sess_room: dict[tuple[str, str, str, str], set[int]] = {}
+    for a in assignments:
+        key = (a["date"], a["start"], a["building_id"], a["room_id"])
+        by_sess_room.setdefault(key, set()).add(int(a["column"]))
+    assert by_sess_room
+    for cols in by_sess_room.values():
+        sorted_cols = sorted(cols)
+        for c1, c2 in zip(sorted_cols, sorted_cols[1:]):
+            assert c2 - c1 >= 2
+
+    # Evaluate returns building_name on room_options and buildings metadata
+    st_ev, eval_ok = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={
+            "inputs": se_ready["inputs"],
+            "run_timetable": se_ready["run_timetable"],
+            "assignments": assignments,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
+            "max_courses_per_room": 2,
+        },
+    )
+    assert st_ev == 200
+    assert eval_ok["verified"] is True
+    assert isinstance(eval_ok.get("buildings"), list)
+    assert len(eval_ok["buildings"]) == len(inputs["buildings"])
+    for b in eval_ok["buildings"]:
+        assert {"building_id", "name", "floors"} <= set(b.keys())
+    assert len(eval_ok["room_options"]) == len(inputs["rooms"])
+    for rm in eval_ok["room_options"]:
+        assert rm.get("building_name")
+
+    # Verified seating exports succeed (room_schedule_xlsx + detailed Building/Floor/Room xlsx + pdf)
+    for fmt, magic in (("room_schedule_xlsx", b"PK"), ("xlsx", b"PK"), ("pdf", b"%PDF")):
         exp_st, _h, blob = _http_req(
             f"{base_url}/api/seating/export/{fmt}",
             method="POST",
@@ -392,7 +481,8 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
                     "inputs": se_ready["inputs"],
                     "run_timetable": se_ready["run_timetable"],
                     "assignments": assignments,
-                    "gap": 1,
+                    "gap": settings["gap"],
+                    "col_gap": settings["col_gap"],
                     "max_courses_per_room": 2,
                     "method": se_job["method"],
                     "duration_seconds": se_job["duration_seconds"],
@@ -402,6 +492,49 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
         )
         assert exp_st == 200
         assert blob.startswith(magic)
+        if fmt == "room_schedule_xlsx":
+            wb_rs = openpyxl.load_workbook(io.BytesIO(blob), data_only=True)
+            assert wb_rs.sheetnames == ["Room Schedule"]
+            rs_rows = [
+                [c for c in row[:10]]
+                for row in wb_rs["Room Schedule"].iter_rows(values_only=True)
+            ]
+            assert [
+                "Start", "End", "Building", "Floor", "Room",
+                "Course", "Section", "Teacher", "Seated", "Rows used",
+            ] in rs_rows
+        if fmt == "xlsx":
+            wb = openpyxl.load_workbook(io.BytesIO(blob), data_only=True)
+            assert "Summary" in wb.sheetnames
+            assert len(wb.sheetnames) >= 2
+            summary_rows = [
+                [c for c in row if c is not None]
+                for row in wb["Summary"].iter_rows(values_only=True)
+            ]
+            assert any(
+                {"Date", "Building", "Floor", "Room", "Start", "End", "Course", "Section", "Teacher"}.issubset(set(r))
+                for r in summary_rows
+            )
+            day_sheet = wb[wb.sheetnames[1]]
+            day_rows = [
+                [c for c in row[:10]]
+                for row in day_sheet.iter_rows(values_only=True)
+            ]
+            assert [
+                "Start",
+                "End",
+                "Course",
+                "Section",
+                "Teacher",
+                "Room",
+                "Row",
+                "Seat",
+                "Roll No",
+                "Name",
+            ] in day_rows
+            first_col_texts = [str(r[0]) for r in day_rows if r and r[0] is not None]
+            assert any(t.startswith("Building ") for t in first_col_texts)
+            assert any("Floor " in t and "Room " in t for t in first_col_texts)
 
     # Corrupt a seat -> evaluation flags violation and export is blocked (400)
     bad_assignments = [dict(a) for a in assignments]
@@ -413,7 +546,8 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
             "inputs": se_ready["inputs"],
             "run_timetable": se_ready["run_timetable"],
             "assignments": bad_assignments,
-            "gap": 1,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
             "max_courses_per_room": 2,
         },
     )
@@ -429,7 +563,8 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
                 "inputs": se_ready["inputs"],
                 "run_timetable": se_ready["run_timetable"],
                 "assignments": bad_assignments,
-                "gap": 1,
+                "gap": settings["gap"],
+                "col_gap": settings["col_gap"],
                 "max_courses_per_room": 2,
             }
         ).encode("utf-8"),
@@ -455,6 +590,198 @@ def test_end_to_end_timetable_and_seating_jobs_edits_and_exports(live_server):
     st, runs_all = _http_json(f"{base_url}/api/runs?scope=all")
     assert st == 200
     assert len(runs_all["runs"]) == 2
+
+
+def test_sample_data_works_directly_in_seating(live_server):
+    base_url, _cfg = live_server
+
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    sample_tt = sample.get("sample_timetable")
+    assert isinstance(sample_tt, list) and len(sample_tt) > 0
+    inputs = sample["inputs"]
+    settings = sample["settings"]
+    assert settings["gap"] == 0
+    assert settings["col_gap"] == 1
+    assert len(sample_tt) == len(inputs["courses"])
+
+    # Repeated call uses the process-wide cache and returns the same timetable
+    st2, sample2 = _http_json(f"{base_url}/api/sample")
+    assert st2 == 200
+    assert sample2["sample_timetable"] == sample_tt
+
+    campus = {
+        "buildings": inputs["buildings"],
+        "rooms": inputs["rooms"],
+        "blocked": inputs["blocked"],
+    }
+    people = {
+        "students": inputs["students"],
+        "attendance": inputs["attendance"],
+    }
+    st_r, se_ready = _http_json(
+        f"{base_url}/api/seating/readiness",
+        method="POST",
+        payload={
+            "timetable": sample_tt,
+            "campus": campus,
+            "people": people,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
+            "max_courses_per_room": settings["max_courses_per_room"],
+            "source": "handoff",
+        },
+    )
+    assert st_r == 200
+    assert se_ready["blocked"] is False
+
+    st_s, se_sub = _http_json(
+        f"{base_url}/api/seating/submit",
+        method="POST",
+        payload={
+            "inputs": se_ready["inputs"],
+            "run_timetable": se_ready["run_timetable"],
+            "method": "auto",
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
+            "max_courses_per_room": settings["max_courses_per_room"],
+            "time_limit_seconds": 15,
+            "seed": 42,
+        },
+        session_id="sample_seating_sess_01",
+    )
+    assert st_s == 200
+    se_run_id = se_sub["run_id"]
+    se_job = _wait_job(base_url, se_run_id)
+    assert se_job["outcome"] == "success"
+
+    st_res, restored = _http_json(
+        f"{base_url}/api/runs/{se_run_id}/restore",
+        session_id="sample_seating_sess_01",
+    )
+    assert st_res == 200
+    assert restored["evaluated"]["verified"] is True
+
+    by_sess_room: dict[tuple[str, str, str, str], set[int]] = {}
+    for a in restored["evaluated"]["assignments"]:
+        key = (a["date"], a["start"], a["building_id"], a["room_id"])
+        by_sess_room.setdefault(key, set()).add(int(a["column"]))
+    assert by_sess_room
+    for cols in by_sess_room.values():
+        sorted_cols = sorted(cols)
+        for c1, c2 in zip(sorted_cols, sorted_cols[1:]):
+            assert c2 - c1 >= 2
+
+
+def test_col_gap_validation_rejects_less_than_one(live_server):
+    base_url, _cfg = live_server
+
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs = sample["inputs"]
+    settings = sample["settings"]
+    sample_tt = sample["sample_timetable"]
+    assert settings["gap"] == 0
+    assert settings["col_gap"] == 1
+
+    bad_settings = {**settings, "col_gap": 0}
+    for endpoint, payload in (
+        ("/api/timetable/readiness", {"inputs": inputs, "settings": bad_settings}),
+        ("/api/timetable/submit", {"inputs": inputs, "settings": bad_settings, "method": "auto"}),
+        ("/api/timetable/evaluate", {"inputs": inputs, "settings": bad_settings, "timetable": sample_tt, "skipped": []}),
+        (
+            "/api/timetable/move",
+            {
+                "inputs": inputs,
+                "settings": bad_settings,
+                "timetable": sample_tt,
+                "skipped": [],
+                "course_code": sample_tt[0]["course_code"],
+                "choice": "skip",
+            },
+        ),
+        ("/api/timetable/export/xlsx", {"inputs": inputs, "settings": bad_settings, "timetable": sample_tt, "skipped": []}),
+    ):
+        err_st, err_body = _http_json(f"{base_url}{endpoint}", method="POST", payload=payload)
+        assert err_st == 400, f"Expected 400 on {endpoint}, got {err_st}"
+        assert "Column gap" in err_body.get("error", "")
+
+    # check-upload also rejects col_gap < 1
+    csv_bytes = "\n".join(
+        ["course_code,date,start_time"]
+        + [f"{e['course_code']},{e['date']},{e['start']}" for e in sample_tt]
+    ).encode("utf-8")
+    up_body, up_ctype = _multipart_body(
+        {"inputs_json": json.dumps(inputs), "settings_json": json.dumps(bad_settings)},
+        [("file", "tt.csv", csv_bytes, "text/csv")],
+    )
+    st_cu, _h, raw_cu = _http_req(
+        f"{base_url}/api/timetable/check-upload",
+        method="POST",
+        body=up_body,
+        headers={"Content-Type": up_ctype},
+    )
+    assert st_cu == 400
+    assert "Column gap" in json.loads(raw_cu.decode("utf-8")).get("error", "")
+
+    # Seating endpoints reject col_gap=0 and col_gap=6
+    campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
+    people = {"students": inputs["students"], "attendance": inputs["attendance"]}
+    for bad_cg in (0, 6):
+        st_sr, body_sr = _http_json(
+            f"{base_url}/api/seating/readiness",
+            method="POST",
+            payload={
+                "timetable": sample_tt,
+                "campus": campus,
+                "people": people,
+                "gap": 0,
+                "col_gap": bad_cg,
+                "max_courses_per_room": 2,
+                "source": "handoff",
+            },
+        )
+        assert st_sr == 400
+        assert "Column gap" in body_sr.get("error", "")
+
+    for endpoint, payload in (
+        (
+            "/api/seating/submit",
+            {
+                "inputs": inputs,
+                "run_timetable": sample_tt,
+                "method": "auto",
+                "gap": 0,
+                "col_gap": 0,
+                "max_courses_per_room": 2,
+            },
+        ),
+        (
+            "/api/seating/evaluate",
+            {
+                "inputs": inputs,
+                "run_timetable": sample_tt,
+                "assignments": [],
+                "gap": 0,
+                "col_gap": 0,
+                "max_courses_per_room": 2,
+            },
+        ),
+        (
+            "/api/seating/export/xlsx",
+            {
+                "inputs": inputs,
+                "run_timetable": sample_tt,
+                "assignments": [],
+                "gap": 0,
+                "col_gap": 0,
+                "max_courses_per_room": 2,
+            },
+        ),
+    ):
+        err_st, err_body = _http_json(f"{base_url}{endpoint}", method="POST", payload=payload)
+        assert err_st == 400, f"Expected 400 on {endpoint}, got {err_st}"
+        assert "Column gap" in err_body.get("error", "")
 
 
 def test_timetable_clash_upload_move_and_public_demo_isolation(tmp_path, monkeypatch):
@@ -561,3 +888,39 @@ def test_timetable_clash_upload_move_and_public_demo_isolation(tmp_path, monkeyp
         thread.join(timeout=5.0)
         stop_global_worker()
         jobs.reset_services_for_tests()
+
+
+def test_timetable_preference_bounds_validation(live_server):
+    base_url, _cfg = live_server
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs, settings = sample["inputs"], sample["settings"]
+
+    # Reject invalid alpha (must be whole level 0..5)
+    for bad_alpha in (-1, 6, 1.5, 2.2):
+        err_st, err_body = _http_json(
+            f"{base_url}/api/timetable/readiness",
+            method="POST",
+            payload={"inputs": inputs, "settings": {**settings, "alpha": bad_alpha}},
+        )
+        assert err_st == 400, f"alpha={bad_alpha} should be rejected"
+        assert "0 and 5" in err_body.get("error", "")
+
+    # Reject invalid beta (must be 0..3 in 0.5-day increments)
+    for bad_beta in (-0.5, 3.5, 0.25, 1.3):
+        err_st, err_body = _http_json(
+            f"{base_url}/api/timetable/readiness",
+            method="POST",
+            payload={"inputs": inputs, "settings": {**settings, "beta": bad_beta}},
+        )
+        assert err_st == 400, f"beta={bad_beta} should be rejected"
+        assert "0.5" in err_body.get("error", "")
+
+    # Accept valid boundary values
+    for ok_alpha, ok_beta in ((0, 0), (5, 3), (3, 1.5), (1, 0.5), (2, 2.5)):
+        ok_st, _ok_body = _http_json(
+            f"{base_url}/api/timetable/readiness",
+            method="POST",
+            payload={"inputs": inputs, "settings": {**settings, "alpha": ok_alpha, "beta": ok_beta}},
+        )
+        assert ok_st == 200, f"alpha={ok_alpha}, beta={ok_beta} should be accepted"

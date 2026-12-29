@@ -232,26 +232,41 @@ def blocked_set_for_room(
     return seats
 
 
-def usable_seats_in_row(
-    room: Room, blocked: set[tuple[int, int]], row: int
-) -> int:
-    """Count non-blocked seats in `row` of `room` (S2)."""
-    count = 0
-    for column in range(1, room.columns + 1):
-        if (row, column) not in blocked:
-            count += 1
-    return count
+def allowed_columns_in_room(
+    room: Room, blocked: set[tuple[int, int]], col_gap: int = 0
+) -> list[int]:
+    """Return allowed 1-based column indices in `room` under empty-column gap `col_gap`.
+
+    When `col_gap <= 0`, every column 1..room.columns is allowed.
+    When `col_gap > 0`, pick non-fully-blocked columns starting from the first
+    non-fully-blocked column and stepping by `col_gap + 1`.
+    """
+    if int(col_gap) <= 0:
+        return list(range(1, room.columns + 1))
+    non_blocked = [
+        column
+        for column in range(1, room.columns + 1)
+        if any((row, column) not in blocked for row in range(1, room.rows + 1))
+    ]
+    return non_blocked[:: int(col_gap) + 1]
 
 
 def usable_columns_in_row(
-    room: Room, blocked: set[tuple[int, int]], row: int
+    room: Room, blocked: set[tuple[int, int]], row: int, col_gap: int = 0
 ) -> list[int]:
-    """Return non-blocked column numbers in `row` from left to right (S5)."""
+    """Return non-blocked allowed column numbers in `row` from left to right (S5)."""
     return [
         column
-        for column in range(1, room.columns + 1)
+        for column in allowed_columns_in_room(room, blocked, col_gap=col_gap)
         if (row, column) not in blocked
     ]
+
+
+def usable_seats_in_row(
+    room: Room, blocked: set[tuple[int, int]], row: int, col_gap: int = 0
+) -> int:
+    """Count non-blocked allowed seats in `row` of `room` (S2, S4)."""
+    return len(usable_columns_in_row(room, blocked, row, col_gap=col_gap))
 
 
 def occupied_rows(start_row: int, count: int, gap: int = 1) -> list[int]:
@@ -260,18 +275,31 @@ def occupied_rows(start_row: int, count: int, gap: int = 1) -> list[int]:
 
 
 def pattern_positions(
-    room: Room, blocked: set[tuple[int, int]], start_row: int, gap: int = 1
+    room: Room,
+    blocked: set[tuple[int, int]],
+    start_row: int,
+    gap: int = 1,
+    col_gap: int = 0,
 ) -> list[int]:
-    """All occupied-row positions available from `start_row` under gap `gap` (S4).
+    """All occupied-row positions available from `start_row` under `(gap, col_gap)` (S4).
 
-    Walks by `gap + 1`. Stops if a row is fully blocked (0 usable seats), because
-    a fully blocked row may never be occupied and skipping it would violate the
-    exact `gap` spacing between consecutive occupied rows.
+    When `gap == 0`, returns all usable rows from `start_row` through the back of
+    the room (skipping fully blocked rows so seating always starts at Row 1).
+    When `gap > 0`, walks by `gap + 1` and stops at an unusable row because
+    skipping it would violate the exact `gap` spacing between occupied rows.
     """
+    if int(gap) == 0:
+        if usable_seats_in_row(room, blocked, start_row, col_gap=col_gap) == 0:
+            return []
+        return [
+            row
+            for row in range(start_row, room.rows + 1)
+            if usable_seats_in_row(room, blocked, row, col_gap=col_gap) > 0
+        ]
     positions: list[int] = []
     row = start_row
     while row <= room.rows:
-        if usable_seats_in_row(room, blocked, row) == 0:
+        if usable_seats_in_row(room, blocked, row, col_gap=col_gap) == 0:
             break
         positions.append(row)
         row += gap + 1
@@ -279,34 +307,38 @@ def pattern_positions(
 
 
 def row_patterns(
-    room: Room, blocked: set[tuple[int, int]], gap: int = 1
+    room: Room, blocked: set[tuple[int, int]], gap: int = 1, col_gap: int = 0
 ) -> list[tuple[int, int]]:
     """Return every valid (start_row, occupied_count) pair for `room` (S3, S4)."""
     patterns: list[tuple[int, int]] = []
     for start_row in range(1, room.rows + 1):
-        positions = pattern_positions(room, blocked, start_row, gap)
+        positions = pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
         for count in range(1, len(positions) + 1):
             patterns.append((start_row, count))
     return patterns
 
 
 def pattern_capacity(
-    room: Room, blocked: set[tuple[int, int]], start_row: int, gap: int = 1
+    room: Room,
+    blocked: set[tuple[int, int]],
+    start_row: int,
+    gap: int = 1,
+    col_gap: int = 0,
 ) -> int:
     """Count total usable seats along `pattern_positions` starting at `start_row`."""
     return sum(
-        usable_seats_in_row(room, blocked, row)
-        for row in pattern_positions(room, blocked, start_row, gap)
+        usable_seats_in_row(room, blocked, row, col_gap=col_gap)
+        for row in pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
     )
 
 
 def best_usable_seats(
-    room: Room, blocked: set[tuple[int, int]], gap: int = 1
+    room: Room, blocked: set[tuple[int, int]], gap: int = 1, col_gap: int = 0
 ) -> int:
     """Maximum students `room` can seat in one session under S2 and S4."""
     best = 0
     for start_row in range(1, room.rows + 1):
-        seats = pattern_capacity(room, blocked, start_row, gap)
+        seats = pattern_capacity(room, blocked, start_row, gap, col_gap=col_gap)
         if seats > best:
             best = seats
     return best
@@ -322,13 +354,15 @@ def is_accessible_room(room: Room, buildings: list[Building]) -> bool:
     return False
 
 
-def campus_capacity(inputs: ExamInputs, gap: int = 1) -> dict[str, int]:
+def campus_capacity(
+    inputs: ExamInputs, gap: int = 1, col_gap: int = 0
+) -> dict[str, int]:
     """Total usable seats, accessible seats, and room count across the campus."""
     total = 0
     accessible = 0
     for room in inputs.rooms:
         blocked = blocked_set_for_room(room, inputs.blocked)
-        seats = best_usable_seats(room, blocked, gap)
+        seats = best_usable_seats(room, blocked, gap, col_gap=col_gap)
         total += seats
         if is_accessible_room(room, inputs.buildings):
             accessible += seats

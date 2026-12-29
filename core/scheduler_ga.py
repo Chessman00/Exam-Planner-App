@@ -159,7 +159,7 @@ def evaluate(genes, ctx):
                 hard += problems
                 for index, k in entries:
                     bad.add(k)
-        if student_is_affected(by_day):        # T6/D2: same day or adjacent dates
+        if student_is_affected(by_day, ctx.get("rest_window", 1)):        # T6/D2: same day or within rest window
             affected += 1
     if hard == 0 and ctx.get("inputs") is not None:
         by_slot = {}
@@ -395,8 +395,10 @@ def solve_ga(inputs, settings, time_limit_seconds=60, seed=42, progress_callback
         to_raw_inputs(inputs, settings), timetable_to_dicts(plan), reported_cost=best["cost"]
     )
     if not violations:
+        check_deadline = max(deadline, clock.perf_counter() + 2.0)
         ok, _outcome, err = check_sessions_seatable(
-            plan, inputs, settings, deadline=deadline, per_session_limit=1.0
+            plan, inputs, settings, deadline=check_deadline,
+            per_session_limit=1.0, cache=ctx["seating_cache"],
         )
         if not ok:
             violations = [err]

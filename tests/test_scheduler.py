@@ -205,3 +205,52 @@ def test_d24_solvers_never_overload_accessible_rooms(method, settings):
         assert len(courses) <= 2 * 1
     assert verify_timetable(to_raw_inputs(inputs, settings),
                             timetable_to_dicts(result.plan)) == []
+
+
+@pytest.mark.parametrize("beta_val", [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+def test_rest_day_preferences_solver_and_verifier_agree(inputs, settings, beta_val):
+    from core.scheduler_ga import solve_ga
+
+    settings.alpha = 2.0
+    settings.beta = beta_val
+    mrv = solve_mrv_fc(inputs, settings, time_limit_seconds=10)
+    assert mrv.outcome == "verified"
+    mrv_cost = timetable_cost(mrv.plan, inputs, settings)
+    assert verify_timetable(
+        to_raw_inputs(inputs, settings),
+        timetable_to_dicts(mrv.plan),
+        reported_cost=mrv_cost,
+    ) == []
+
+    ga = solve_ga(inputs, settings, time_limit_seconds=10, seed=42)
+    assert ga.outcome == "verified"
+    ga_cost = timetable_cost(ga.plan, inputs, settings)
+    assert verify_timetable(
+        to_raw_inputs(inputs, settings),
+        timetable_to_dicts(ga.plan),
+        reported_cost=ga_cost,
+    ) == []
+
+
+def test_rest_day_window_distinguishes_levels(inputs, settings):
+    from datetime import timedelta
+    from core.scheduler_backtracking import rest_day_window
+
+    assert rest_day_window(0.0) == 0
+    assert rest_day_window(0.5) == 1
+    assert rest_day_window(1.0) == 1
+    assert rest_day_window(1.5) == 2
+    assert rest_day_window(2.0) == 2
+    assert rest_day_window(2.5) == 3
+    assert rest_day_window(3.0) == 3
+
+    # C1 and C2 share student 001; placed 2 calendar days apart (D1 vs D1+2)
+    d_two_apart = D1 + timedelta(days=2)
+    plan = [make_entry("C1", D1, 0, S0, 120, 5), make_entry("C2", d_two_apart, 0, S0, 120, 4)]
+    settings.alpha = 0.0
+    settings.beta = 1.0
+    assert timetable_cost(plan, inputs, settings) == pytest.approx(0.0)
+    settings.beta = 2.0
+    assert timetable_cost(plan, inputs, settings) == pytest.approx(2.0)
+    settings.beta = 2.5
+    assert timetable_cost(plan, inputs, settings) == pytest.approx(2.5)

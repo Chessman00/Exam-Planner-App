@@ -9,8 +9,10 @@ This module adds NO algorithm logic. It provides:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import uuid
+from collections import defaultdict
 from datetime import date, datetime, time
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
@@ -41,6 +43,7 @@ from core import seating_ga as core_seat_ga
 from core import sessions as core_sessions
 from core import validate_input as core_validate
 from core.models import (
+    OUTCOME_VERIFIED,
     BlockedSeat,
     Building,
     Course,
@@ -92,11 +95,20 @@ def serialize_inputs(inputs: ExamInputs) -> dict[str, Any]:
 
 def deserialize_inputs(data: dict[str, Any]) -> ExamInputs:
     """Reconstruct ExamInputs from a serialized dict."""
+    courses = [
+        Course(
+            course_code=str(c["course_code"]),
+            duration_minutes=int(c["duration_minutes"]),
+            section=str(c.get("section", "") or ""),
+            teacher_name=str(c.get("teacher_name", "") or ""),
+        )
+        for c in data["courses"]
+    ]
     return ExamInputs(
         buildings=[Building(**b) for b in data["buildings"]],
         rooms=[Room(**r) for r in data["rooms"]],
         blocked=[BlockedSeat(**s) for s in data["blocked"]],
-        courses=[Course(**c) for c in data["courses"]],
+        courses=courses,
         students=[Student(**s) for s in data["students"]],
         attendance={str(k): [str(r) for r in v] for k, v in data["attendance"].items()},
     )
@@ -113,6 +125,7 @@ def serialize_settings(settings: TimetableSettings) -> dict[str, Any]:
         "beta": float(settings.beta),
         "gap": int(settings.gap),
         "max_courses_per_room": int(settings.max_courses_per_room),
+        "col_gap": int(getattr(settings, "col_gap", 0)),
     }
 
 
@@ -127,6 +140,7 @@ def deserialize_settings(data: dict[str, Any]) -> TimetableSettings:
         beta=float(data.get("beta", 1.0)),
         gap=int(data.get("gap", 1)),
         max_courses_per_room=int(data.get("max_courses_per_room", 2)),
+        col_gap=int(data.get("col_gap", 0)),
     )
 
 
@@ -141,6 +155,8 @@ def serialize_timetable(entries: list[TimetableEntry]) -> list[dict[str, Any]]:
             "end": format_time(e.end),
             "student_count": int(e.student_count),
             "pinned": bool(e.pinned),
+            "section": str(getattr(e, "section", "") or ""),
+            "teacher_name": str(getattr(e, "teacher_name", "") or ""),
         }
         for e in entries
     ]
@@ -157,6 +173,8 @@ def deserialize_timetable(items: list[dict[str, Any]]) -> list[TimetableEntry]:
             end=time.fromisoformat(item["end"]),
             student_count=int(item["student_count"]),
             pinned=bool(item.get("pinned", False)),
+            section=str(item.get("section", "") or ""),
+            teacher_name=str(item.get("teacher_name", "") or ""),
         )
         for item in items
     ]
@@ -198,6 +216,192 @@ def deserialize_seating(items: list[dict[str, Any]]) -> list[Any]:
         )
         for item in items
     ]
+
+
+def _natural_sort_key(text: Any) -> list[tuple[int, Any]]:
+    """Natural sort key that orders embedded numbers numerically."""
+    parts = re.split(r"(\d+)", str(text).strip())
+    return [(0, int(p)) if p.isdigit() else (1, p.casefold()) for p in parts]
+
+
+def compute_timetable_room_allocations(
+    inputs: ExamInputs,
+    settings: TimetableSettings,
+    timetable: list[TimetableEntry],
+) -> dict[str, Any]:
+    """Compute verified room allocations (Building, Floor, Room(s)) for a timetable.
+
+    Solves each session using the MRV + forward-checking seating solver (with GA
+    fallback on search limit) under ``settings.gap``, ``settings.col_gap``, and
+    ``settings.max_courses_per_room``. Only verified seating results are recorded.
+    """
+    gap = int(getattr(settings, "gap", 1))
+    col_gap = int(getattr(settings, "col_gap", 0))
+    max_c = int(getattr(settings, "max_courses_per_room", 2))
+
+    building_names = {str(b.building_id): str(b.name).strip() for b in inputs.buildings}
+    room_floors = {
+        (str(r.building_id), str(r.room_id)): int(r.floor) for r in inputs.rooms
+    }
+    course_meta = {
+        str(c.course_code): (
+            str(getattr(c, "section", "") or "").strip(),
+            str(getattr(c, "teacher_name", "") or "").strip(),
+        )
+        for c in inputs.courses
+    }
+    for entry in timetable:
+        code = str(entry.course_code)
+        prev_sec, prev_teacher = course_meta.get(code, ("", ""))
+        sec = prev_sec or str(getattr(entry, "section", "") or "").strip()
+        teacher = prev_teacher or str(getattr(entry, "teacher_name", "") or "").strip()
+        course_meta[code] = (sec, teacher)
+
+    by_session: dict[tuple[date, time], list[TimetableEntry]] = defaultdict(list)
+    for entry in timetable:
+        by_session[(entry.date, entry.start)].append(entry)
+
+    all_verified = True
+    room_blocks: list[dict[str, Any]] = []
+    rooms_per_course: dict[str, dict[tuple[str, str], int]] = defaultdict(dict)
+    distinct_rooms: set[tuple[str, str]] = set()
+
+    for day, start_t in sorted(by_session):
+        sess_entries = by_session[(day, start_t)]
+        active = [e for e in sess_entries if inputs.attendance.get(e.course_code)]
+        if not active:
+            continue
+
+        res = core_seat_bt.solve_mrv_fc(
+            inputs,
+            sess_entries,
+            gap=gap,
+            max_courses_per_room=max_c,
+            col_gap=col_gap,
+            time_limit_seconds=2.0,
+        )
+        if res.outcome != OUTCOME_VERIFIED or not res.plan:
+            ga_res = core_seat_ga.solve_ga(
+                inputs,
+                sess_entries,
+                gap=gap,
+                max_courses_per_room=max_c,
+                col_gap=col_gap,
+                time_limit_seconds=2.0,
+                seed=42,
+            )
+            if ga_res.outcome == OUTCOME_VERIFIED and ga_res.plan:
+                res = ga_res
+
+        if res.outcome != OUTCOME_VERIFIED or not res.plan:
+            all_verified = False
+            continue
+
+        entry_by_code = {str(e.course_code): e for e in sess_entries}
+        grouped: dict[tuple[str, str, str], list[Any]] = defaultdict(list)
+        for seat in res.plan:
+            grouped[(str(seat.building_id), str(seat.room_id), str(seat.course_code))].append(seat)
+
+        for (b_id, r_id, code), seats in sorted(
+            grouped.items(),
+            key=lambda item: (
+                _natural_sort_key(item[0][0]),
+                room_floors.get((item[0][0], item[0][1]), 0),
+                _natural_sort_key(item[0][1]),
+                _natural_sort_key(item[0][2]),
+            ),
+        ):
+            distinct_rooms.add((b_id, r_id))
+            b_name = building_names.get(b_id, "")
+            b_display = f"{b_id} — {b_name}" if b_name else b_id
+            fl = room_floors.get((b_id, r_id), 0)
+            entry_obj = entry_by_code.get(code)
+            sec, teacher = course_meta.get(code, ("", ""))
+            rows_used = ", ".join(str(r) for r in sorted({int(s.row) for s in seats}))
+            rooms_per_course[code][(b_id, r_id)] = int(fl)
+            room_blocks.append(
+                {
+                    "date": day.isoformat(),
+                    "session_index": int(entry_obj.session_index) if entry_obj else -1,
+                    "start": format_time(start_t),
+                    "end": format_time(entry_obj.end) if entry_obj else format_time(start_t),
+                    "building_id": b_id,
+                    "building_name": b_name,
+                    "building_display": b_display,
+                    "floor": int(fl),
+                    "room_id": r_id,
+                    "room_label": f"{b_id}-{r_id}",
+                    "course_code": code,
+                    "section": sec,
+                    "teacher_name": teacher,
+                    "students_seated": len(seats),
+                    "rows_used": rows_used,
+                }
+            )
+
+    by_course: dict[str, dict[str, Any]] = {}
+    for entry in timetable:
+        code = str(entry.course_code)
+        sec, teacher = course_meta.get(code, ("", ""))
+        assigned = sorted(
+            rooms_per_course.get(code, {}).items(),
+            key=lambda item: (
+                _natural_sort_key(item[0][0]),
+                item[1],
+                _natural_sort_key(item[0][1]),
+            ),
+        )
+        building_ids = sorted({b_id for (b_id, _r_id), _fl in assigned}, key=_natural_sort_key)
+        buildings_disp = [
+            f"{b_id} — {building_names[b_id]}" if building_names.get(b_id) else b_id
+            for b_id in building_ids
+        ]
+        floors = sorted({int(fl) for (_br, fl) in assigned})
+        room_labels = [
+            f"{b_id}-{r_id}" for (b_id, r_id), _fl in assigned
+        ]
+        if len(building_ids) == 1:
+            room_display = ", ".join(r_id for (_b_id, r_id), _fl in assigned)
+        else:
+            room_display = ", ".join(room_labels)
+
+        # Compact venue string for visual chips (e.g. "B1 · F0 · R001, R002")
+        if not assigned:
+            venue_short = ""
+        elif len(building_ids) == 1 and len(floors) == 1:
+            venue_short = f"{building_ids[0]} · F{floors[0]} · {room_display}"
+        else:
+            grouped_bf: dict[tuple[str, int], list[str]] = defaultdict(list)
+            for (b_id, r_id), fl in assigned:
+                grouped_bf[(b_id, int(fl))].append(r_id)
+            venue_short = " | ".join(
+                f"{b_id} F{fl}: {', '.join(r_ids)}"
+                for (b_id, fl), r_ids in sorted(
+                    grouped_bf.items(), key=lambda it: (_natural_sort_key(it[0][0]), it[0][1])
+                )
+            )
+
+        by_course[code] = {
+            "course_code": code,
+            "section": sec,
+            "teacher_name": teacher,
+            "building_ids": building_ids,
+            "buildings": buildings_disp,
+            "building_display": ", ".join(buildings_disp) if buildings_disp else "",
+            "floors": floors,
+            "floor_display": ", ".join(str(f) for f in floors) if floors else "",
+            "rooms": room_labels,
+            "room_display": room_display,
+            "venue_short": venue_short,
+            "verified": bool(assigned) and all_verified,
+        }
+
+    return {
+        "by_course": by_course,
+        "room_blocks": room_blocks,
+        "rooms_used": len(distinct_rooms),
+        "verified": all_verified,
+    }
 
 
 def get_run_plan_snapshot(
@@ -269,12 +473,14 @@ def execute_job_payload(
         timetable = deserialize_timetable(payload["timetable"])
         gap = int(payload.get("gap", 1))
         max_courses_per_room = int(payload.get("max_courses_per_room", 2))
+        col_gap = int(payload.get("col_gap", 0))
         if method == "plain":
             result = core_seat_bt.solve_plain(
                 inputs,
                 timetable,
                 gap=gap,
                 max_courses_per_room=max_courses_per_room,
+                col_gap=col_gap,
                 time_limit_seconds=time_limit,
             )
         elif method == "mrv_fc":
@@ -283,6 +489,7 @@ def execute_job_payload(
                 timetable,
                 gap=gap,
                 max_courses_per_room=max_courses_per_room,
+                col_gap=col_gap,
                 time_limit_seconds=time_limit,
             )
         elif method == "ga":
@@ -291,6 +498,7 @@ def execute_job_payload(
                 timetable,
                 gap=gap,
                 max_courses_per_room=max_courses_per_room,
+                col_gap=col_gap,
                 time_limit_seconds=time_limit,
                 seed=seed,
                 progress_callback=_ga_cb,
@@ -306,13 +514,21 @@ def execute_job_payload(
 
     if outcome == OUTCOME_SUCCESS and result.plan is not None:
         if tool == TOOL_TIMETABLE:
+            settings = deserialize_settings(payload["settings"])
+            allocations = compute_timetable_room_allocations(inputs, settings, result.plan)
             xlsx_name = f"timetable_{run_date}.xlsx"
             schedule_xlsx_name = f"timetable_schedule_{run_date}.xlsx"
             csv_name = f"timetable_{run_date}.csv"
             pdf_name = f"timetable_{run_date}.pdf"
-            storage.save_file(run_id, xlsx_name, core_excel.timetable_xlsx(result.plan))
             storage.save_file(
-                run_id, schedule_xlsx_name, core_excel.timetable_schedule_xlsx(result.plan)
+                run_id, xlsx_name, core_excel.timetable_xlsx(result.plan, inputs=inputs)
+            )
+            storage.save_file(
+                run_id,
+                schedule_xlsx_name,
+                core_excel.timetable_schedule_xlsx(
+                    result.plan, inputs=inputs, allocations=allocations
+                ),
             )
             storage.save_file(run_id, csv_name, core_excel.timetable_csv(result.plan))
             storage.save_file(
@@ -322,12 +538,15 @@ def execute_job_payload(
                     result.plan,
                     method=core_excel.human_method_name(result.method),
                     duration_seconds=result.duration_seconds,
+                    inputs=inputs,
+                    allocations=allocations,
                 ),
             )
             snapshot = {
                 "tool": TOOL_TIMETABLE,
                 "run_date": run_date,
                 "plan": serialize_timetable(result.plan),
+                "allocations": allocations,
                 "stats": result.stats,
                 "output_files": [schedule_xlsx_name, xlsx_name, csv_name, pdf_name],
             }
@@ -498,6 +717,7 @@ def submit_seating_job(
     time_limit_seconds: float = 60.0,
     seed: int = 42,
     services: Optional[dict[str, Any]] = None,
+    col_gap: int = 0,
 ) -> str:
     """Create and enqueue a Seating Arrangement Generate job; returns ``run_id``."""
     svc = services or ensure_local_services()
@@ -513,6 +733,7 @@ def submit_seating_job(
             timetable,
             gap=gap,
             max_courses_per_room=max_courses_per_room,
+            col_gap=col_gap,
             time_limit_seconds=time_limit_seconds,
         )[0]
         if method == "auto"
@@ -520,6 +741,7 @@ def submit_seating_job(
     )
     job_settings = {
         "gap": int(gap),
+        "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
         "time_limit_seconds": float(time_limit_seconds),
     }
@@ -529,6 +751,7 @@ def submit_seating_job(
         "seed": int(seed),
         "time_limit_seconds": float(time_limit_seconds),
         "gap": int(gap),
+        "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
         "settings": job_settings,
         "inputs": serialize_inputs(inputs),
@@ -694,6 +917,8 @@ export_timetable_schedule_xlsx = core_excel.timetable_schedule_xlsx
 export_timetable_csv = core_excel.timetable_csv
 export_timetable_pdf = core_pdf.timetable_pdf
 export_seating_xlsx = core_excel.seating_xlsx
+export_seating_detailed_xlsx = core_excel.seating_detailed_xlsx
+export_seating_room_schedule_xlsx = core_excel.seating_room_schedule_xlsx
 export_seating_pdf = core_pdf.seating_pdf
 human_method_name = core_excel.human_method_name
 human_outcome = core_excel.human_outcome
@@ -735,6 +960,7 @@ def verify_seating_assignments(
     assignments: list[Any],
     gap: int = 1,
     max_courses_per_room: int = 2,
+    col_gap: int = 0,
 ) -> list[dict[str, Any]]:
     """Verify seating assignments through the independent verifier (in-process)."""
     from core.models import seating_to_dicts, timetable_to_dicts, to_raw_inputs
@@ -746,6 +972,7 @@ def verify_seating_assignments(
         seating_to_dicts(assignments),
         gap=int(gap),
         max_courses_per_room=int(max_courses_per_room),
+        col_gap=int(col_gap),
     )
 
 

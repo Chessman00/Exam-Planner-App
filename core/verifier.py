@@ -22,6 +22,7 @@ The file is a list of small check functions, one per rule idea, so each rule can
 pointed at on its own in the viva.
 """
 
+import math
 from datetime import date, timedelta
 
 
@@ -154,31 +155,47 @@ def accessible_room_keys(raw_inputs, rooms):
     return accessible
 
 
-def usable_columns(room, blocked_seats, row):
+def allowed_columns(room, blocked_seats, col_gap=0):
+    """Return allowed 1-based column numbers for `room` under empty-column gap `col_gap`."""
+    if int(col_gap) <= 0:
+        return list(range(1, room["columns"] + 1))
+    non_blocked = [
+        column
+        for column in range(1, room["columns"] + 1)
+        if any((row, column) not in blocked_seats for row in range(1, room["rows"] + 1))
+    ]
+    return non_blocked[:: int(col_gap) + 1]
+
+
+def usable_columns(room, blocked_seats, row, col_gap=0):
     """Return the column numbers of one row that are not blocked, left to right (S2, S5)."""
     columns = []
-    for column in range(1, room["columns"] + 1):
+    for column in allowed_columns(room, blocked_seats, col_gap=col_gap):
         if (row, column) not in blocked_seats:
             columns.append(column)
     return columns
 
 
-def best_usable_seats(room, blocked_seats, gap):
-    """Largest number of students one room can hold under the row rules (S3/S4, D4).
+def best_usable_seats(room, blocked_seats, gap, col_gap=0):
+    """Largest number of students one room can hold under the row and column rules (S3/S4, D4).
 
-    Occupied rows are start, start + (gap + 1), start + 2(gap + 1), ...
-    A fully blocked row may never be an occupied row, so a pattern must stop before it
-    (the occupied rows are a contiguous run of that sequence). We try every start row
-    and keep the best total.
+    When `gap == 0`, every usable row in the room may be occupied (fully blocked rows
+    are simply skipped). When `gap > 0`, occupied rows are start, start + (gap + 1),
+    start + 2(gap + 1), ... stopping before any row with 0 usable seats.
     """
+    if int(gap) == 0:
+        return sum(
+            len(usable_columns(room, blocked_seats, row, col_gap=col_gap))
+            for row in range(1, room["rows"] + 1)
+        )
     best = 0
     for start_row in range(1, room["rows"] + 1):
         total = 0
         row = start_row
         while row <= room["rows"]:
-            seats_in_row = len(usable_columns(room, blocked_seats, row))
+            seats_in_row = len(usable_columns(room, blocked_seats, row, col_gap=col_gap))
             if seats_in_row == 0:
-                break   # S4: a fully blocked row cannot be an occupied row
+                break   # S4: a row with 0 usable seats cannot be an occupied row
             total += seats_in_row
             row += gap + 1
         best = max(best, total)
@@ -206,6 +223,7 @@ def read_settings(raw_inputs):
         "alpha": float(settings.get("alpha", 1.0)),
         "beta": float(settings.get("beta", 1.0)),
         "gap": int(settings.get("gap", 1)),
+        "col_gap": int(settings.get("col_gap", 0)),
         "max_courses_per_room": int(settings.get("max_courses_per_room", 2)),
     }
 
@@ -385,11 +403,13 @@ def check_t4_session_gap(student_exams, settings, durations):
     return violations
 
 
-def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1, max_courses_per_room=2):
-    """T4/VT4: each session must fit the campus under the seating row rules.
+def check_t5_capacity(
+    rows, raw_inputs, attendance, students, gap=1, max_courses_per_room=2, col_gap=0
+):
+    """T4/VT4: each session must fit the campus under the seating row and column rules.
 
     For every session (same date and start):
-      - enrolment <= sum over rooms of the best usable seats (under gap),
+      - enrolment <= sum over rooms of the best usable seats (under gap and col_gap),
       - flagged students <= the same kind of seats in accessible rooms only (S6),
       - number of courses <= max_courses_per_room x number of rooms (S3).
     The flagged-course limit is checked in check_t5_flagged_courses.
@@ -401,7 +421,7 @@ def check_t5_capacity(rows, raw_inputs, attendance, students, gap=1, max_courses
     total_seats = 0
     accessible_seats = 0
     for key, room in rooms.items():
-        seats = best_usable_seats(room, blocked.get(key, set()), gap)
+        seats = best_usable_seats(room, blocked.get(key, set()), gap, col_gap=col_gap)
         total_seats += seats
         if key in accessible:
             accessible_seats += seats
@@ -469,24 +489,26 @@ def check_t5_flagged_courses(rows, raw_inputs, attendance, students, max_courses
 
 def compute_timetable_soft_cost(rows, settings, attendance):
     """T5/VT5: alpha * (distinct dates with >=1 exam) + beta * (distinct students with
-    >=2 exams on one date OR exams on two consecutive calendar dates)."""
+    >=2 exams on one date OR exams within ceil(beta) calendar days when beta > 0)."""
     distinct_dates = len({row["date"] for row in rows})
     student_dates = {}
     for row in rows:
         for roll in set(attendance.get(row["course"], [])):
             student_dates.setdefault(roll, []).append(row["date"])
+    beta = float(settings["beta"])
+    rest_window = 0 if beta <= 0.0 else max(1, math.ceil(beta))
     affected_students = 0
-    one_day = timedelta(days=1)
-    for date_list in student_dates.values():
-        if len(date_list) > len(set(date_list)):
-            affected_students += 1
-            continue
-        parsed = sorted(date.fromisoformat(d) for d in set(date_list))
-        for i in range(len(parsed) - 1):
-            if parsed[i + 1] - parsed[i] == one_day:
+    if rest_window > 0:
+        for date_list in student_dates.values():
+            if len(date_list) > len(set(date_list)):
                 affected_students += 1
-                break
-    return settings["alpha"] * distinct_dates + settings["beta"] * affected_students
+                continue
+            parsed = sorted(date.fromisoformat(d) for d in set(date_list))
+            for i in range(len(parsed) - 1):
+                if (parsed[i + 1] - parsed[i]).days <= rest_window:
+                    affected_students += 1
+                    break
+    return settings["alpha"] * distinct_dates + beta * affected_students
 
 
 def verify_timetable(raw_inputs, timetable, skipped=(), reported_cost=None):
@@ -513,9 +535,11 @@ def verify_timetable(raw_inputs, timetable, skipped=(), reported_cost=None):
     violations += check_t4_daily_limit(student_exams)
     violations += check_t4_session_gap(student_exams, settings, durations)
     gap = settings["gap"] if settings is not None else 1
+    col_gap = settings["col_gap"] if settings is not None else 0
     max_courses = settings["max_courses_per_room"] if settings is not None else 2
     violations += check_t5_capacity(rows, raw_inputs, attendance, students,
-                                    gap=gap, max_courses_per_room=max_courses)
+                                    gap=gap, max_courses_per_room=max_courses,
+                                    col_gap=col_gap)
     violations += check_t5_flagged_courses(rows, raw_inputs, attendance, students,
                                            max_courses_per_room=max_courses)
     if reported_cost is not None and settings is not None:
@@ -782,21 +806,63 @@ def check_s3_courses_and_rows(label, room, seats, max_courses_per_room=2):
     return violations
 
 
-def check_s4_row_gaps(label, room, seats, gap):
+def check_s4_row_gaps(label, room, seats, gap, room_obj=None, blocked_seats=None, col_gap=0):
     """S4: consecutive occupied rows are exactly gap + 1 apart (gap empty rows between).
 
-    A fully blocked row can be one of the empty rows. It can never be an occupied row,
-    but that needs no extra check: an occupied row has a seated student, and a seat in a
-    fully blocked row is already a blocked-seat violation under S2.
+    When `gap == 0`, skipping intermediate rows that have 0 usable seats (100% blocked)
+    is permitted so seating can always begin at the front row. Skipping an unblocked
+    row still produces an S4 violation.
     """
     violations = []
     rows = sorted(set(s["row"] for s in seats))
+    blocked_set = blocked_seats or set()
     for i in range(len(rows) - 1):
         distance = rows[i + 1] - rows[i]
         if distance != gap + 1:
+            if int(gap) == 0 and distance > 1 and room_obj is not None:
+                all_blocked = all(
+                    len(usable_columns(room_obj, blocked_set, r, col_gap=col_gap)) == 0
+                    for r in range(rows[i] + 1, rows[i + 1])
+                )
+                if all_blocked:
+                    continue
             violations.append(make_violation("S4", label, room_label(room), (
                 "Occupied rows %d and %d have %d empty row(s) between them; exactly %d "
                 "is required." % (rows[i], rows[i + 1], distance - 1, gap))))
+    return violations
+
+
+def check_s4_col_gaps(label, room_key, seats, room, blocked_seats, col_gap):
+    """S4/V6: when col_gap > 0, consecutive occupied columns in a room must have at least
+    col_gap non-fully-blocked empty columns strictly between them."""
+    violations = []
+    if int(col_gap) <= 0 or room is None:
+        return violations
+    occupied_cols = sorted(set(s["column"] for s in seats))
+    if len(occupied_cols) < 2:
+        return violations
+    non_fully_blocked = {
+        column
+        for column in range(1, room["columns"] + 1)
+        if any((row, column) not in blocked_seats for row in range(1, room["rows"] + 1))
+    }
+    for i in range(len(occupied_cols) - 1):
+        left_col, right_col = occupied_cols[i], occupied_cols[i + 1]
+        empty_between = sum(
+            1 for col in range(left_col + 1, right_col) if col in non_fully_blocked
+        )
+        if empty_between < int(col_gap):
+            violations.append(make_violation(
+                "S4",
+                label,
+                room_label(room_key),
+                (
+                    "Occupied columns %d and %d have %d empty column(s) between them; "
+                    "at least %d empty column(s) must sit between occupied columns."
+                    % (left_col, right_col, empty_between, int(col_gap))
+                ),
+                check_id="V6",
+            ))
     return violations
 
 
@@ -807,7 +873,9 @@ def name_order_key(roll, students, fallback_name):
     return (name.casefold(), roll)
 
 
-def check_s5_order_and_fill(label, room_key, course, seats, room, blocked_seats, students):
+def check_s5_order_and_fill(
+    label, room_key, course, seats, room, blocked_seats, students, col_gap=0
+):
     """S5: inside one room and course, students are in name order A-Z (case-insensitive,
     ties by roll_no) filling front to back, left to right, skipping blocked seats.
 
@@ -836,7 +904,7 @@ def check_s5_order_and_fill(label, room_key, course, seats, room, blocked_seats,
     course_rows = sorted(set(s["row"] for s in seats))
     usable_in_order = []
     for row in course_rows:
-        for column in usable_columns(room, blocked_seats, row):
+        for column in usable_columns(room, blocked_seats, row, col_gap=col_gap):
             usable_in_order.append((row, column))
     expected_seats = usable_in_order[:len(seats)]
     actual_seats = [(s["row"], s["column"]) for s in seats]
@@ -861,12 +929,13 @@ def check_s6_accessibility(seat_rows, students, accessible):
     return violations
 
 
-def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2):
+def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2, col_gap=0):
     """Check a seating plan against S2-S6, recomputed from the raw inputs.
 
     Inputs: raw_inputs (plain dicts; settings may be None), timetable (list of dicts),
     seating (list of dicts), gap (empty rows between occupied rows, S4),
-    max_courses_per_room (S3, default 2 — the verifier uses it only for S3 checks).
+    max_courses_per_room (S3, default 2 — the verifier uses it only for S3 checks),
+    col_gap (minimum empty columns between occupied columns, S4/V6, default 0).
     Sessions come from the timetable via S1 overlapping-window union.
     Timetable rules (T2-T5) are not re-checked here; verify_timetable does that.
     Output: list of violation dicts; empty means verified.
@@ -893,13 +962,19 @@ def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2
     by_room = group_by(seat_rows, lambda r: (r["label"], r["room"]))
     for (label, room_key) in sorted(by_room):
         seats = by_room[(label, room_key)]
+        room_obj = rooms.get(room_key)
+        room_blocked = blocked.get(room_key, set())
         violations += check_s3_courses_and_rows(label, room_key, seats, max_courses_per_room)
-        violations += check_s4_row_gaps(label, room_key, seats, gap)
+        violations += check_s4_row_gaps(
+            label, room_key, seats, gap,
+            room_obj=room_obj, blocked_seats=room_blocked, col_gap=col_gap,
+        )
+        violations += check_s4_col_gaps(label, room_key, seats, room_obj, room_blocked, col_gap)
         by_course = group_by(seats, lambda r: r["course"])
         for course in sorted(by_course):
             violations += check_s5_order_and_fill(
-                label, room_key, course, by_course[course], rooms.get(room_key),
-                blocked.get(room_key, set()), students)
+                label, room_key, course, by_course[course], room_obj,
+                room_blocked, students, col_gap=col_gap)
 
     violations += check_s6_accessibility(seat_rows, students, accessible)
     return violations

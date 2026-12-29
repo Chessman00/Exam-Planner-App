@@ -24,6 +24,7 @@ Every plan is checked by core/verifier.py before it is returned (hard rule 3).
 The verifier never imports this file; this file imports the verifier.
 """
 
+import math
 import time as clock
 from datetime import timedelta
 
@@ -46,6 +47,20 @@ PATIENCE_SECONDS = 5.0
 # ===========================================================================
 # 1. The problem context: everything the search needs, computed once
 # ===========================================================================
+
+def rest_day_window(beta):
+    """Calendar-day span treated as insufficient rest between two exams of one student.
+
+    beta <= 0 -> 0 (rest days ignored);
+    0 < beta <= 1 -> 1 (same day or consecutive days, i.e., < 1 full rest day);
+    1 < beta <= 2 -> 2 (fewer than 2 full rest days between exams);
+    2 < beta <= 3 -> 3 (fewer than 3 full rest days between exams).
+    """
+    b = float(beta)
+    if b <= 0.0:
+        return 0
+    return max(1, math.ceil(b))
+
 
 def build_context(inputs, settings):
     """Collect the facts the search looks up again and again (T2, T4, T5).
@@ -90,11 +105,12 @@ def build_context(inputs, settings):
             slots.append(slot)
     slot_order = {slot: position for position, slot in enumerate(slots)}
 
-    # D3/D18: per-session limits under the configured gap & max_courses_per_room.
+    # D3/D18: per-session limits under the configured gap, col_gap & max_courses_per_room.
     # Passing these is a NECESSARY condition; MRV seating verifies feasibility before release (T4).
     gap = int(getattr(settings, "gap", 1))
+    col_gap = int(getattr(settings, "col_gap", 0))
     max_c = int(getattr(settings, "max_courses_per_room", 2))
-    capacity = campus_capacity(inputs, gap=gap)
+    capacity = campus_capacity(inputs, gap=gap, col_gap=col_gap)
     return {
         "courses": courses,
         "duration": duration,
@@ -105,6 +121,7 @@ def build_context(inputs, settings):
         "slots": slots,
         "slot_order": slot_order,
         "gap": gap,
+        "col_gap": col_gap,
         "max_courses_per_room": max_c,
         "total_seats": capacity["total_seats"],
         "accessible_seats": capacity["accessible_seats"],
@@ -112,6 +129,7 @@ def build_context(inputs, settings):
         "max_flagged_courses": max_c * count_accessible_rooms(inputs),
         "alpha": settings.alpha,
         "beta": settings.beta,
+        "rest_window": rest_day_window(settings.beta),
     }
 
 
@@ -175,15 +193,19 @@ def new_assignment():
             "student_days": {}, "day_count": {}, "affected": set()}
 
 
-def student_is_affected(days):
-    """T6/D2: True if a student has two exams on one day or on calendar-adjacent dates.
+def student_is_affected(days, rest_window=1):
+    """T6/D2: True if a student has two exams on one day or within `rest_window` days.
 
-    Input: {date: list of positions} for one student.
+    Input: {date: list of positions} for one student, integer rest_window (from beta).
     """
+    if rest_window <= 0:
+        return False
     for day, positions in days.items():
         if len(positions) >= 2:
             return True
-        if day + ONE_DAY in days:
+    sorted_days = sorted(days)
+    for idx in range(len(sorted_days) - 1):
+        if (sorted_days[idx + 1] - sorted_days[idx]).days <= rest_window:
             return True
     return False
 
@@ -191,6 +213,7 @@ def student_is_affected(days):
 def place(course, slot, assignment, ctx):
     """Put `course` into `slot` and update every running total."""
     day, position = slot
+    rw = ctx.get("rest_window", 1)
     assignment["slot_of"][course] = slot
     assignment["load"][slot] = assignment["load"].get(slot, 0) + ctx["size"].get(course, 0)
     assignment["flagged"][slot] = assignment["flagged"].get(slot, 0) + ctx["flagged"].get(course, 0)
@@ -201,7 +224,7 @@ def place(course, slot, assignment, ctx):
     for roll in ctx["students_of"].get(course, []):
         days = assignment["student_days"].setdefault(roll, {})
         days.setdefault(day, []).append(position)
-        if student_is_affected(days):
+        if student_is_affected(days, rw):
             assignment["affected"].add(roll)
 
 
@@ -209,6 +232,7 @@ def unplace(course, assignment, ctx):
     """Take `course` out of its slot again (the undo step of backtracking)."""
     slot = assignment["slot_of"].pop(course)
     day, position = slot
+    rw = ctx.get("rest_window", 1)
     assignment["load"][slot] -= ctx["size"][course]
     assignment["flagged"][slot] -= ctx["flagged"][course]
     assignment["count"][slot] -= 1
@@ -221,7 +245,7 @@ def unplace(course, assignment, ctx):
         days[day].remove(position)
         if not days[day]:
             del days[day]
-        if student_is_affected(days):
+        if student_is_affected(days, rw):
             assignment["affected"].add(roll)
         else:
             assignment["affected"].discard(roll)
@@ -300,6 +324,9 @@ def added_cost(course, slot, assignment, ctx):
     cost = 0.0
     if assignment["day_count"].get(day, 0) == 0:
         cost += ctx["alpha"]
+    rw = ctx.get("rest_window", 1)
+    if rw <= 0 or ctx["beta"] <= 0:
+        return cost
     newly_affected = 0
     for roll in ctx["students_of"].get(course, []):
         if roll in assignment["affected"]:
@@ -307,14 +334,14 @@ def added_cost(course, slot, assignment, ctx):
         days = assignment["student_days"].get(roll)
         if not days:
             continue
-        if day in days or (day - ONE_DAY) in days or (day + ONE_DAY) in days:
+        if any(abs((day - other_day).days) <= rw for other_day in days):
             newly_affected += 1
     return cost + ctx["beta"] * newly_affected
 
 
 def timetable_cost(timetable, inputs, settings):
-    """T6: alpha * (exam days used) + beta * (students with two exams on one day or on
-    calendar-adjacent dates). Each affected student is counted once (D2).
+    """T6: alpha * (exam days used) + beta * (students with two exams on one day or within
+    rest_day_window(beta) calendar days). Each affected student is counted once (D2).
 
     Inputs: list of TimetableEntry, ExamInputs, TimetableSettings. Output: float.
     """
@@ -323,13 +350,15 @@ def timetable_cost(timetable, inputs, settings):
     for entry in timetable:
         for roll in set(inputs.attendance.get(entry.course_code, [])):
             dates_of_student.setdefault(roll, []).append(entry.date)
+    rw = rest_day_window(settings.beta)
     affected = 0
-    for dates in dates_of_student.values():
-        days = {}
-        for day in dates:
-            days.setdefault(day, []).append(0)
-        if student_is_affected(days):
-            affected += 1
+    if rw > 0:
+        for dates in dates_of_student.values():
+            days = {}
+            for day in dates:
+                days.setdefault(day, []).append(0)
+            if student_is_affected(days, rw):
+                affected += 1
     return settings.alpha * len(days_used) + settings.beta * affected
 
 
@@ -344,14 +373,18 @@ def build_entries(slot_of, inputs, settings):
     student_count = enrolment (D22). Sorted by date, session, course.
     """
     durations = {course.course_code: course.duration_minutes for course in inputs.courses}
+    course_meta = {course.course_code: course for course in inputs.courses}
     entries = []
     for code in sorted(slot_of):
         day, index = slot_of[code]
         start = session_start(settings, inputs.courses, index)
+        course_obj = course_meta.get(code)
         entries.append(TimetableEntry(
             course_code=code, date=day, session_index=index, start=start,
             end=exam_end(start, durations[code]),
-            student_count=len(set(inputs.attendance.get(code, []))), pinned=False))
+            student_count=len(set(inputs.attendance.get(code, []))), pinned=False,
+            section=getattr(course_obj, "section", "") if course_obj else "",
+            teacher_name=getattr(course_obj, "teacher_name", "") if course_obj else ""))
     entries.sort(key=lambda e: (e.date, e.session_index, e.course_code))
     return entries
 
@@ -374,6 +407,7 @@ def check_sessions_seatable(plan, inputs, settings, deadline=None, per_session_l
     from core.seating_backtracking import solve_mrv_fc as solve_session_seating
 
     gap = int(getattr(settings, "gap", 1))
+    col_gap = int(getattr(settings, "col_gap", 0))
     max_c = int(getattr(settings, "max_courses_per_room", 2))
     by_session = {}
     for entry in plan:
@@ -408,7 +442,7 @@ def check_sessions_seatable(plan, inputs, settings, deadline=None, per_session_l
 
         res = solve_session_seating(
             inputs, session_entries, gap=gap, max_courses_per_room=max_c,
-            time_limit_seconds=limit,
+            time_limit_seconds=limit, col_gap=col_gap,
         )
         if res.outcome == OUTCOME_VERIFIED:
             if cache is not None:
@@ -438,7 +472,7 @@ def assignment_sessions_seatable(assignment, inputs, settings, run):
     )
     if ok:
         return True
-    if outcome == OUTCOME_SEARCH_LIMIT and clock.perf_counter() >= run["deadline"]:
+    if outcome == OUTCOME_SEARCH_LIMIT:
         run["stopped"] = True
     elif outcome == OUTCOME_PROVEN_INFEASIBLE:
         run["seating_why"] = err

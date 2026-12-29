@@ -26,19 +26,19 @@ IDS = ["plain", "mrv_fc"]
 # Helpers
 # ---------------------------------------------------------------------------
 
-def run(solver, inputs, timetable, gap=1):
+def run(solver, inputs, timetable, gap=1, col_gap=0):
     """Run a solver and assert it is verified; return the plan."""
-    result = solver(inputs, timetable, gap=gap, time_limit_seconds=60)
+    result = solver(inputs, timetable, gap=gap, col_gap=col_gap, time_limit_seconds=60)
     assert result.outcome == "verified", result.violations
     assert isinstance(result.plan, list)
     assert all(isinstance(item, SeatAssignment) for item in result.plan)
     return result.plan
 
 
-def violations_of(inputs, timetable, plan, gap=1):
+def violations_of(inputs, timetable, plan, gap=1, col_gap=0):
     """Independent verifier check of a plan."""
     return verify_seating(to_raw_inputs(inputs, None), timetable_to_dicts(timetable),
-                          seating_to_dicts(plan), gap)
+                          seating_to_dicts(plan), gap, col_gap=col_gap)
 
 
 def rooms_by_session(plan):
@@ -314,3 +314,159 @@ def test_overlapping_staggered_exams_s1_verified_ga(inputs):
     result = seating_ga.solve_ga(big, timetable, gap=1, time_limit_seconds=30)
     assert result.outcome == "verified", result.violations
     assert violations_of(big, timetable, result.plan) == []
+
+
+# ---------------------------------------------------------------------------
+# Regression: front-of-room row pattern preference (start_row=1 on ties)
+# ---------------------------------------------------------------------------
+
+def front_row_blocked_case(student_count):
+    """One 8 x 7 room with 1 blocked seat at (7, 4):
+      - start_row=1 -> rows [1, 3, 5, 7] = 27 usable seats
+      - start_row=2 -> rows [2, 4, 6, 8] = 28 usable seats
+    """
+    from datetime import date, time
+    from core.models import Course, TimetableEntry
+    buildings = [Building("B1", "Main Block", 1, True, True)]
+    rooms = [Room("B1", "R002", 0, 8, 7)]
+    blocked = [BlockedSeat("B1", "R002", 7, 4)]
+    students = [Student(f"S{i:03d}", f"Student {i:03d}", False) for i in range(1, student_count + 1)]
+    attendance = {"C002": [s.roll_no for s in students]}
+    inputs = ExamInputs(buildings, rooms, blocked, [Course("C002", 90)], students, attendance)
+    day, start, end = date(2027, 1, 13), time(9, 0), time(10, 30)
+    timetable = [TimetableEntry("C002", day, 0, start, end, student_count)]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_front_row_preferred_when_26_students_fit_row1_pattern(method, solver):
+    """8x7 room with blocked (7, 4) and 26 students must start at Row 1 ({1, 3, 5, 7})."""
+    inputs, timetable = front_row_blocked_case(26)
+    plan = run(solver, inputs, timetable, gap=1)
+    check_all_rules(inputs, timetable, plan, 1)
+    occupied_rows = {item.row for item in plan}
+    assert occupied_rows == {1, 3, 5, 7}
+    assert 1 in occupied_rows
+    assert 2 not in occupied_rows
+
+
+def test_front_row_preferred_when_26_students_fit_row1_pattern_ga():
+    """GA also starts at Row 1 ({1, 3, 5, 7}) for 26 students in the 8x7 blocked-(7,4) room."""
+    from core import seating_ga
+    inputs, timetable = front_row_blocked_case(26)
+    result = seating_ga.solve_ga(inputs, timetable, gap=1, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    check_all_rules(inputs, timetable, result.plan, 1)
+    occupied_rows = {item.row for item in result.plan}
+    assert occupied_rows == {1, 3, 5, 7}
+    assert 1 in occupied_rows
+    assert 2 not in occupied_rows
+
+
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_row2_pattern_used_when_28_students_need_full_capacity(method, solver):
+    """8x7 room with blocked (7, 4) and 28 students still uses {2, 4, 6, 8} (no capacity loss)."""
+    inputs, timetable = front_row_blocked_case(28)
+    plan = run(solver, inputs, timetable, gap=1)
+    check_all_rules(inputs, timetable, plan, 1)
+    assert {item.row for item in plan} == {2, 4, 6, 8}
+
+
+def test_row2_pattern_used_when_28_students_need_full_capacity_ga():
+    """GA still finds a verified solution using {2, 4, 6, 8} when all 28 seats are needed."""
+    from core import seating_ga
+    inputs, timetable = front_row_blocked_case(28)
+    result = seating_ga.solve_ga(inputs, timetable, gap=1, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    check_all_rules(inputs, timetable, result.plan, 1)
+    assert {item.row for item in result.plan} == {2, 4, 6, 8}
+
+
+# ---------------------------------------------------------------------------
+# Column gap (col_gap) support across plain, mrv_fc, GA + verifier
+# ---------------------------------------------------------------------------
+
+def _assert_col_gap_respected(plan, col_gap):
+    """Verify every (session, room) has occupied columns separated by >= col_gap."""
+    for seats in rooms_by_session(plan).values():
+        cols = sorted({s.column for s in seats})
+        for left, right in zip(cols, cols[1:]):
+            assert right - left >= col_gap + 1, (
+                f"Expected >= {col_gap} empty columns between {left} and {right}"
+            )
+
+
+@pytest.mark.parametrize("gap,col_gap", [(0, 1), (1, 1), (0, 2)])
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_col_gap_combinations_verified_backtracking(method, solver, inputs, timetable, gap, col_gap):
+    """(gap=0, col_gap=1), (gap=1, col_gap=1), and (gap=0, col_gap=2) pass plain + mrv_fc + verifier."""
+    big = big_campus_inputs(inputs, rows=7, columns=7)
+    plan = run(solver, big, timetable, gap=gap, col_gap=col_gap)
+    assert violations_of(big, timetable, plan, gap=gap, col_gap=col_gap) == []
+    _assert_col_gap_respected(plan, col_gap)
+
+
+@pytest.mark.parametrize("gap,col_gap", [(0, 1), (1, 1), (0, 2)])
+def test_col_gap_combinations_verified_ga(inputs, timetable, gap, col_gap):
+    """(gap=0, col_gap=1), (gap=1, col_gap=1), and (gap=0, col_gap=2) pass GA + verifier."""
+    from core import seating_ga
+    big = big_campus_inputs(inputs, rows=7, columns=7)
+    result = seating_ga.solve_ga(big, timetable, gap=gap, col_gap=col_gap, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    assert violations_of(big, timetable, result.plan, gap=gap, col_gap=col_gap) == []
+    _assert_col_gap_respected(result.plan, col_gap)
+
+
+# ---------------------------------------------------------------------------
+# Regression: gap=0 always starts from Row 1 even when Row 2 is fully blocked
+# ---------------------------------------------------------------------------
+
+def blocked_row2_room1_case(student_count=15):
+    """Matches sample B1-R001: 6x7 room, Row 2 fully blocked, (3, 1) blocked.
+    With gap=0, col_gap=1:
+      - Row 1 has 4 usable seats (cols 1,3,5,7)
+      - Row 2 has 0 usable seats (all blocked)
+      - Row 3 has 3 usable seats (cols 3,5,7)
+      - Rows 4..6 have 4 usable seats each (cols 1,3,5,7)
+    Total = 19 usable seats across rows {1, 3, 4, 5, 6}.
+    """
+    from datetime import date, time
+    from core.models import Course, TimetableEntry
+    buildings = [Building("B1", "Main Block", 1, True, True)]
+    rooms = [Room("B1", "R001", 0, 6, 7)]
+    blocked = [BlockedSeat("B1", "R001", 2, col) for col in range(1, 8)] + [
+        BlockedSeat("B1", "R001", 3, 1)
+    ]
+    students = [Student(f"R{i:04d}", f"Student {i:02d}", False) for i in range(1, student_count + 1)]
+    attendance = {"C003": [s.roll_no for s in students]}
+    inputs = ExamInputs(buildings, rooms, blocked, [Course("C003", 60)], students, attendance)
+    day, start, end = date(2027, 1, 11), time(9, 0), time(10, 0)
+    timetable = [TimetableEntry("C003", day, 0, start, end, student_count)]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_gap_zero_starts_at_row1_skipping_fully_blocked_row2(method, solver):
+    """With gap=0, col_gap=1, B1-R001 starts at Row 1 and skips fully blocked Row 2."""
+    inputs, timetable = blocked_row2_room1_case(19)
+    plan = run(solver, inputs, timetable, gap=0, col_gap=1)
+    assert violations_of(inputs, timetable, plan, gap=0, col_gap=1) == []
+    occupied_rows = {item.row for item in plan}
+    assert occupied_rows == {1, 3, 4, 5, 6}
+    assert 1 in occupied_rows
+    assert 2 not in occupied_rows
+    _assert_col_gap_respected(plan, 1)
+
+
+def test_gap_zero_starts_at_row1_skipping_fully_blocked_row2_ga():
+    """GA also starts at Row 1 and skips fully blocked Row 2 when gap=0, col_gap=1."""
+    from core import seating_ga
+    inputs, timetable = blocked_row2_room1_case(19)
+    result = seating_ga.solve_ga(inputs, timetable, gap=0, col_gap=1, time_limit_seconds=30)
+    assert result.outcome == "verified", result.violations
+    assert violations_of(inputs, timetable, result.plan, gap=0, col_gap=1) == []
+    occupied_rows = {item.row for item in result.plan}
+    assert occupied_rows == {1, 3, 4, 5, 6}
+    assert 1 in occupied_rows
+    assert 2 not in occupied_rows
+    _assert_col_gap_respected(result.plan, 1)

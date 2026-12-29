@@ -65,6 +65,16 @@ export function humanMethodName(code) {
   return map[code] || String(code || '—');
 }
 
+export function shortMethodInfo(code) {
+  const map = {
+    auto: { short: 'Auto', sub: 'Best for dataset', full: 'Auto (best for dataset)' },
+    plain: { short: 'Plain BT', sub: 'Backtracking', full: 'Plain backtracking' },
+    mrv_fc: { short: 'MRV + FC', sub: 'Backtracking', full: 'Backtracking with MRV + forward checking' },
+    ga: { short: 'Genetic Alg.', sub: 'Evolutionary', full: 'Genetic algorithm' },
+  };
+  return map[code] || { short: String(code || '—'), sub: '', full: String(code || '—') };
+}
+
 export function humanOutcome(outcome) {
   const map = {
     verified: 'Verified plan',
@@ -212,7 +222,7 @@ export function renderErrorsTable(errors) {
         <strong>No plan can be generated.</strong> Fix the CSV errors below and upload the corrected files.
       </div>
     </div>
-    <div class="table-scroll">
+    <div class="table-scroll table-scroll-bounded">
       <table class="data-table">
         <thead>
           <tr><th>File</th><th>Row</th><th>Column</th><th>Problem</th><th>How to fix</th></tr>
@@ -248,7 +258,7 @@ export function renderCleaningFixesCard(changes, applyBtnId) {
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="${esc(applyBtnId)}">Apply fixes</button>
       </div>
-      <div class="table-scroll">
+      <div class="table-scroll table-scroll-bounded">
         <table class="data-table">
           <thead>
             <tr><th>File</th><th>Row</th><th>Column</th><th>Original</th><th>Cleaned</th></tr>
@@ -286,27 +296,100 @@ export function renderReadinessList(items, ruleBreaks = []) {
   `;
 }
 
+export function renderDayFilterBar({
+  id,
+  days,
+  selectedDay,
+  countsByDay = {},
+  countUnit = 'item(s)',
+  alertDays = null,
+  includeAll = true,
+  searchId = '',
+  searchValue = '',
+  searchPlaceholder = '',
+}) {
+  if (!days || !days.length) return '';
+  const totalCount = days.reduce((acc, d) => acc + Number(countsByDay[d] || 0), 0);
+  const alerts = alertDays instanceof Set ? alertDays : new Set(alertDays || []);
+  const optionsHtml = [
+    ...days.map((d) => {
+      const { weekday } = formatDateWithWeekday(d);
+      const cnt = Number(countsByDay[d] || 0);
+      const flag = alerts.has(d) ? ' ⚠' : '';
+      return `<option value="${esc(d)}" ${selectedDay === d ? 'selected' : ''}>${esc(d)} (${esc(weekday)}) — ${cnt} ${esc(countUnit)}${flag}</option>`;
+    }),
+    ...(includeAll
+      ? [
+          `<option value="__all__" ${selectedDay === '__all__' ? 'selected' : ''}>All days (${days.length} days · ${totalCount} ${esc(countUnit)})</option>`,
+        ]
+      : []),
+  ].join('');
+
+  const pillsHtml = [
+    ...days.map((d) => {
+      const { shortDay } = formatDateWithWeekday(d);
+      const cnt = Number(countsByDay[d] || 0);
+      const cls = [
+        'day-pill',
+        selectedDay === d ? 'active' : '',
+        alerts.has(d) ? 'has-alert' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `<button type="button" class="${cls}" data-day-pick="${esc(d)}" data-day-target="${esc(id)}">${esc(d.slice(5))} ${esc(shortDay)} <span class="day-pill-count">${cnt}</span></button>`;
+    }),
+    ...(includeAll
+      ? [
+          `<button type="button" class="day-pill ${selectedDay === '__all__' ? 'active' : ''}" data-day-pick="__all__" data-day-target="${esc(id)}">All days <span class="day-pill-count">${totalCount}</span></button>`,
+        ]
+      : []),
+  ].join('');
+
+  const searchHtml = searchId
+    ? `<input type="search" class="input input-sm day-search-input" id="${esc(searchId)}" value="${esc(searchValue)}" placeholder="${esc(searchPlaceholder || 'Filter rows…')}" aria-label="${esc(searchPlaceholder || 'Filter rows')}">`
+    : '';
+
+  return `
+    <div class="day-filter-bar">
+      <div class="day-filter-top">
+        <div class="day-filter-select-wrap">
+          <label class="field-label day-filter-label" for="${esc(id)}">Exam day</label>
+          <select class="select select-sm day-filter-select" id="${esc(id)}">${optionsHtml}</select>
+        </div>
+        ${searchHtml}
+      </div>
+      ${days.length > 1 ? `<div class="day-pill-strip" role="group" aria-label="Choose exam day">${pillsHtml}</div>` : ''}
+    </div>
+  `;
+}
+
 export function renderKpiCards(items) {
   return `
     <div class="kpi-grid">
       ${items
-        .map(
-          ([label, val]) => `
-        <div class="kpi-card">
-          <div class="kpi-label">${esc(label)}</div>
-          <div class="kpi-value">${esc(val)}</div>
-        </div>
-      `
-        )
+        .map(([label, val, opts = {}]) => {
+          const titleAttr = opts && opts.title ? ` title="${esc(opts.title)}"` : '';
+          const valCls = opts && opts.isText ? 'kpi-value kpi-value-text' : 'kpi-value';
+          const subHtml = opts && opts.sub ? `<div class="kpi-sub">${esc(opts.sub)}</div>` : '';
+          return `
+            <div class="kpi-card"${titleAttr}>
+              <div class="kpi-label">${esc(label)}</div>
+              <div class="${valCls}">${esc(val)}</div>
+              ${subHtml}
+            </div>
+          `;
+        })
         .join('')}
     </div>
   `;
 }
 
-export function renderCalendarGrid(entries, colors) {
+export function renderCalendarGrid(entries, colors, options = {}) {
   if (!entries || !entries.length) {
     return '<p class="field-hint">No exams scheduled.</p>';
   }
+  const allocMap = options.allocationsByCourse || {};
+  const sectionMap = options.courseSections || {};
   const dates = Array.from(new Set(entries.map((e) => e.date))).sort();
   const sessMap = new Map();
   for (const e of entries) {
@@ -317,7 +400,14 @@ export function renderCalendarGrid(entries, colors) {
     (a, b) => a.session_index - b.session_index || a.start.localeCompare(b.start)
   );
 
-  const head = ['<th>Session</th>', ...dates.map((d) => `<th>${esc(d)}</th>`)].join('');
+  const head = [
+    '<th>Session</th>',
+    ...dates.map((d) => {
+      const { shortDay } = formatDateWithWeekday(d);
+      return `<th>${esc(d)}<div class="cal-day-sub">${esc(shortDay)}</div></th>`;
+    }),
+  ].join('');
+
   const body = sessions
     .map((s) => {
       const label = s.session_index >= 0 ? `S${s.session_index + 1} · ${s.start}` : s.start;
@@ -329,7 +419,7 @@ export function renderCalendarGrid(entries, colors) {
                 e.date === day && e.session_index === s.session_index && e.start === s.start
             )
             .sort((a, b) => a.course_code.localeCompare(b.course_code));
-          if (!matching.length) return '<td>&mdash;</td>';
+          if (!matching.length) return '<td class="cal-cell-empty">&mdash;</td>';
           const chips = matching
             .map((e) => {
               const c = colors[e.course_code] || {
@@ -337,13 +427,29 @@ export function renderCalendarGrid(entries, colors) {
                 fg: '#000000',
                 border: '1px solid #0F172A',
               };
-              return `<span class="course-chip" style="background:${c.bg};color:${c.fg};border:${c.border};" title="${esc(e.course_code)} (${e.student_count} students)">${esc(e.course_code)}</span>`;
+              const sec = String(e.section || sectionMap[e.course_code] || '').trim();
+              const alloc = allocMap[e.course_code] || {};
+              const venue = String(e.venue_short || alloc.venue_short || '').trim();
+              // Visual rule: show Course + Section + Venue; intentionally omit Teacher.
+              const tipParts = [e.course_code];
+              if (sec) tipParts.push(sec);
+              tipParts.push(`${e.student_count} students`);
+              if (venue) tipParts.push(venue);
+              return `
+                <div class="cal-exam-card" style="background:${c.bg};color:${c.fg};border:${c.border};" title="${esc(tipParts.join(' · '))}">
+                  <div class="cal-exam-top">
+                    <span class="cal-exam-code">${esc(e.course_code)}${sec ? ` <span class="cal-exam-sec">(${esc(sec)})</span>` : ''}</span>
+                    <span class="cal-exam-count">${Number(e.student_count)}</span>
+                  </div>
+                  ${venue ? `<div class="cal-exam-venue">${esc(venue)}</div>` : ''}
+                </div>
+              `;
             })
             .join('');
-          return `<td>${chips}</td>`;
+          return `<td><div class="cal-cell-stack">${chips}</div></td>`;
         })
         .join('');
-      return `<tr><td><strong>${esc(label)}</strong></td>${cells}</tr>`;
+      return `<tr><td class="cal-sess-cell"><strong>${esc(label)}</strong></td>${cells}</tr>`;
     })
     .join('');
 
@@ -357,7 +463,7 @@ export function renderCalendarGrid(entries, colors) {
   `;
 }
 
-export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, heading }) {
+export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, heading, courseSections = {} }) {
   if (!roomMeta) return '<p class="field-hint">Select a room to preview its seat layout.</p>';
 
   const seatsByPos = new Map();
@@ -392,7 +498,10 @@ export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, h
           fg: '#000000',
           border: '1px solid #0F172A',
         };
-        const tip = `R${r} C${c}: ${seat.roll_no} — ${seat.name} (${seat.course_code})`;
+        const sec = String(courseSections[seat.course_code] || '').trim();
+        // Visual rule: show Course + Section; intentionally omit Teacher.
+        const courseTag = sec ? `${seat.course_code} · ${sec}` : seat.course_code;
+        const tip = `R${r} C${c}: ${seat.roll_no} — ${seat.name} (${courseTag})`;
         cells.push(
           `<td class="seat-cell seat-cell-occupied" data-seat-info="${esc(tip)}" style="background:${st.bg};color:${st.fg};border:${st.border};" title="${esc(tip)}">${esc(seat.roll_no)}</td>`
         );
@@ -405,12 +514,16 @@ export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, h
   }
 
   const legendItems = Object.entries(colors).map(
-    ([_code, info]) => `
+    ([code, info]) => {
+      const sec = String(courseSections[code] || '').trim();
+      const label = sec ? `${info.legend_label} (${sec})` : info.legend_label;
+      return `
     <span class="legend-item">
       <span class="legend-swatch" style="background:${info.bg};border:${info.border};"></span>
-      ${esc(info.legend_label)}
+      ${esc(label)}
     </span>
-  `
+  `;
+    }
   );
   legendItems.push(
     `<span class="legend-item"><span class="legend-swatch seat-blocked"></span>Blocked (X)</span>`,
@@ -455,10 +568,12 @@ export function renderNavButtons(stepKey, isValid, lastStep = 7) {
 
 export async function loadSampleDataIntoStore() {
   const data = await apiJson('/api/sample');
-  const { inputs, settings, readiness, session_preview } = data;
+  const { inputs, settings, readiness, session_preview, sample_timetable } = data;
 
   store.handoffTimetable = null;
   store.handoffInputs = null;
+  store.sampleTimetable =
+    Array.isArray(sample_timetable) && sample_timetable.length ? sample_timetable : null;
 
   store.tt = createInitialTimetableState();
   store.tt.dates = [...settings.dates];
@@ -467,18 +582,33 @@ export async function loadSampleDataIntoStore() {
   store.tt.waitMinutes = Number(settings.wait_minutes);
   store.tt.alpha = Number(settings.alpha);
   store.tt.beta = Number(settings.beta);
-  store.tt.gap = Number(settings.gap);
+  store.tt.gap = Number(settings.gap ?? 0);
+  store.tt.colGap = Math.max(1, Number(settings.col_gap ?? 1));
   store.tt.maxCoursesPerRoom = Number(settings.max_courses_per_room);
+  const courseSections = {};
+  for (const c of inputs.courses || []) {
+    courseSections[c.course_code] = c.section || '';
+  }
+
   store.tt.courses = inputs.courses.map((c) => ({
     course_code: c.course_code,
     duration_minutes: Number(c.duration_minutes),
+    section: c.section || '',
+    teacher_name: c.teacher_name || '',
   }));
+  store.tt.courseSections = courseSections;
   store.tt.sessionPreview = session_preview || null;
   store.tt.inputs = inputs;
   for (let s = 1; s <= 5; s++) store.tt.valid[s] = true;
   store.tt.readiness = readiness;
 
   store.se = createInitialSeatingState();
+  store.se.courseSections = courseSections;
+  if (store.sampleTimetable) {
+    store.se.timetable = store.sampleTimetable;
+    store.se.source = 'sample';
+    store.se.valid[1] = true;
+  }
   store.se.campus = {
     buildings: inputs.buildings,
     rooms: inputs.rooms,
@@ -488,7 +618,8 @@ export async function loadSampleDataIntoStore() {
     students: inputs.students,
     attendance: inputs.attendance,
   };
-  store.se.gap = Number(settings.gap);
+  store.se.gap = Number(settings.gap ?? 0);
+  store.se.colGap = Math.max(1, Number(settings.col_gap ?? 1));
   store.se.maxCoursesPerRoom = Number(settings.max_courses_per_room);
   store.se.valid[2] = true;
   store.se.valid[3] = true;
@@ -636,7 +767,7 @@ export function renderDropzone({
     <div class="dz-field" data-dz-id="${esc(id)}" data-dz-accept="${esc(accept)}" data-dz-multiple="${multiple ? '1' : '0'}" data-dz-expected="${esc(JSON.stringify(expectedCodes || []))}" data-dz-loaded-codes="${esc(JSON.stringify(loadedCodes || []))}" data-dz-loaded-text="${esc(loadedText)}">
       <div class="dz-label-row">
         <label class="dz-label-main" for="${esc(id)}">
-          <span>${esc(label)}</span>
+          <span class="dz-label-text" title="${esc(label)}">${esc(label)}</span>
           <span class="dz-tag">${tagText}</span>
         </label>
         ${tplLink}

@@ -28,20 +28,49 @@ from core.sessions import (
 )
 
 
+def candidate_positions_for_k(
+    room: Any,
+    blocked: set[tuple[int, int]],
+    gap: int,
+    k: int,
+    col_gap: int = 0,
+) -> list[list[int]]:
+    """Return all distinct valid occupied-row patterns (>= k rows), front-first.
+
+    When `gap == 0`, returns only the earliest valid pattern (starting at Row 1,
+    or the first usable row if Row 1 is fully blocked) so seating always begins
+    at the front of the room.
+    """
+    candidates: list[list[int]] = []
+    seen: set[tuple[int, ...]] = set()
+    for start_row in range(1, room.rows + 1):
+        positions = pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
+        if len(positions) < k:
+            continue
+        key = tuple(positions)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(positions)
+            if int(gap) == 0:
+                break
+    return candidates
+
+
 def best_positions_for_k(
     room: Any,
     blocked: set[tuple[int, int]],
     gap: int,
     k: int,
+    col_gap: int = 0,
 ) -> list[int]:
     """Return the occupied row list (>= k rows) giving the most usable seats."""
     best_pos: list[int] = []
     best_seats = -1
     for start_row in range(1, room.rows + 1):
-        positions = pattern_positions(room, blocked, start_row, gap)
+        positions = pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
         if len(positions) < k:
             continue
-        seats = sum(usable_seats_in_row(room, blocked, r) for r in positions)
+        seats = sum(usable_seats_in_row(room, blocked, r, col_gap=col_gap) for r in positions)
         if seats > best_seats:
             best_seats = seats
             best_pos = positions
@@ -54,17 +83,22 @@ def describe_room(
     inputs: ExamInputs,
     gap: int,
     max_courses_per_room: int,
+    col_gap: int = 0,
 ) -> dict[str, Any]:
-    """Precompute geometry, accessibility, and best row patterns for one room."""
+    """Precompute geometry, accessibility, and row patterns for one room."""
     blocked = blocked_set_for_room(room, inputs.blocked)
     row_seats = {
-        row: usable_seats_in_row(room, blocked, row)
+        row: usable_seats_in_row(room, blocked, row, col_gap=col_gap)
         for row in range(1, room.rows + 1)
     }
     best_positions: dict[int, list[int]] = {}
     best_seats_by_k: dict[int, int] = {}
+    candidate_positions: dict[int, list[list[int]]] = {}
     for k in range(1, max_courses_per_room + 1):
-        positions = best_positions_for_k(room, blocked, gap, k)
+        candidates = candidate_positions_for_k(room, blocked, gap, k, col_gap=col_gap)
+        if candidates:
+            candidate_positions[k] = candidates
+        positions = best_positions_for_k(room, blocked, gap, k, col_gap=col_gap)
         if positions:
             best_positions[k] = positions
             best_seats_by_k[k] = sum(row_seats[r] for r in positions)
@@ -78,16 +112,20 @@ def describe_room(
         "best_positions": best_positions,
         "best_seats_by_k": best_seats_by_k,
         "best_seats": best_overall,
+        "candidate_positions": candidate_positions,
     }
 
 
 def build_seating_context(
-    inputs: ExamInputs, gap: int = 1, max_courses_per_room: int = 2
+    inputs: ExamInputs,
+    gap: int = 1,
+    max_courses_per_room: int = 2,
+    col_gap: int = 0,
 ) -> dict[str, Any]:
     """Precompute room descriptors and S5-sorted student lists once per solver run."""
     ordered_rooms = sorted(inputs.rooms, key=room_order_key)
     rooms = [
-        describe_room(i, room, inputs, gap, max_courses_per_room)
+        describe_room(i, room, inputs, gap, max_courses_per_room, col_gap=col_gap)
         for i, room in enumerate(ordered_rooms)
     ]
     students_by_roll = {s.roll_no: s for s in inputs.students}
@@ -112,6 +150,7 @@ def build_seating_context(
     return {
         "inputs": inputs,
         "gap": int(gap),
+        "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
         "rooms": rooms,
         "students_by_roll": students_by_roll,
@@ -170,26 +209,17 @@ def build_room_domain(
     return domain
 
 
-def allocate_room_value(
+def _simulate_pattern(
     room_info: dict[str, Any],
     value: tuple[str, ...],
+    positions: list[int],
     rem_flagged: dict[str, int],
     rem_regular: dict[str, int],
 ) -> dict[str, Any]:
-    """Simulate placing `value` into `room_info` given remaining waiting students.
-
-    Returns a room allocation summary without mutating caller dicts:
-      {"rows": [(row, course, count), ...], "taken": {course: (flag_cnt, reg_cnt)},
-       "seated": int, "pattern_seats": int}
-    """
-    if not value:
-        return {"rows": [], "taken": {}, "seated": 0, "pattern_seats": 0}
-
+    """Simulate placing `value` along one candidate row pattern `positions`."""
     k = len(value)
-    positions = room_info["best_positions"].get(k)
-    if not positions:
-        return {"rows": [], "taken": {}, "seated": 0, "pattern_seats": 0}
-
+    accessible = room_info["accessible"]
+    row_seats = room_info["row_seats"]
     local_flag = {c: rem_flagged.get(c, 0) for c in value}
     local_reg = {c: rem_regular.get(c, 0) for c in value}
     rows_used: list[tuple[int, str, int]] = []
@@ -200,10 +230,10 @@ def allocate_room_value(
         course = value[idx % k]
         avail = (
             local_flag[course] + local_reg[course]
-            if room_info["accessible"]
+            if accessible
             else local_reg[course]
         )
-        seats_here = room_info["row_seats"][row]
+        seats_here = row_seats[row]
         take = min(seats_here, avail)
         if take <= 0:
             # Once a row in this room is occupied, skipping an intermediate row and
@@ -213,7 +243,7 @@ def allocate_room_value(
             continue
         rows_used.append((row, course, take))
         seated_total += take
-        if room_info["accessible"]:
+        if accessible:
             take_flag = min(take, local_flag[course])
             take_reg = take - take_flag
             local_flag[course] -= take_flag
@@ -226,14 +256,68 @@ def allocate_room_value(
         entry[0] += take_flag
         entry[1] += take_reg
 
-    # Recompute pattern capacity for the rows up to the last occupied row (or full pattern)
-    pattern_seats = sum(room_info["row_seats"][r] for r in positions)
+    pattern_seats = sum(row_seats[r] for r in positions)
     return {
         "rows": rows_used,
         "taken": {c: (v[0], v[1]) for c, v in taken.items()},
         "seated": seated_total,
         "pattern_seats": pattern_seats if seated_total > 0 else 0,
     }
+
+
+def allocate_room_value(
+    room_info: dict[str, Any],
+    value: tuple[str, ...],
+    rem_flagged: dict[str, int],
+    rem_regular: dict[str, int],
+) -> dict[str, Any]:
+    """Simulate placing `value` into `room_info` given remaining waiting students.
+
+    Evaluates candidate row patterns in ascending start_row order (front of room
+    first) and selects the pattern maximizing seated students, breaking ties in
+    favor of the earliest start_row.
+
+    Returns a room allocation summary without mutating caller dicts:
+      {"rows": [(row, course, count), ...], "taken": {course: (flag_cnt, reg_cnt)},
+       "seated": int, "pattern_seats": int}
+    """
+    empty: dict[str, Any] = {"rows": [], "taken": {}, "seated": 0, "pattern_seats": 0}
+    if not value:
+        return empty
+
+    k = len(value)
+    candidates = room_info.get("candidate_positions", {}).get(k)
+    if not candidates:
+        best_pos = room_info["best_positions"].get(k)
+        candidates = [best_pos] if best_pos else []
+    if not candidates:
+        return empty
+
+    accessible = room_info["accessible"]
+    max_avail = sum(
+        (rem_flagged.get(c, 0) + rem_regular.get(c, 0))
+        if accessible
+        else rem_regular.get(c, 0)
+        for c in dict.fromkeys(value)
+    )
+    if max_avail <= 0:
+        return empty
+
+    max_possible = min(max_avail, room_info["best_seats_by_k"].get(k, max_avail))
+    row_seats = room_info["row_seats"]
+    best_alloc = empty
+
+    for positions in candidates:
+        pattern_cap = sum(row_seats[r] for r in positions)
+        if pattern_cap <= best_alloc["seated"]:
+            continue
+        alloc = _simulate_pattern(room_info, value, positions, rem_flagged, rem_regular)
+        if alloc["seated"] > best_alloc["seated"]:
+            best_alloc = alloc
+            if best_alloc["seated"] >= max_possible:
+                break
+
+    return best_alloc
 
 
 def decode_session(
@@ -336,8 +420,9 @@ def materialise_session(
             block_students = list(room_course_students.get((r_idx, course), []))
             block_students.sort(key=lambda s: (s.name.casefold(), s.roll_no))
             coords: list[tuple[int, int]] = []
+            col_gap = int(ctx.get("col_gap", 0))
             for row, count in sorted(row_specs):
-                cols = usable_columns_in_row(room, blocked, row)
+                cols = usable_columns_in_row(room, blocked, row, col_gap=col_gap)
                 for col in cols[:count]:
                     coords.append((row, col))
             for student, (row, col) in zip(block_students, coords):

@@ -21,6 +21,7 @@ import {
   promptLoadSample,
   renderCalendarGrid,
   renderCleaningFixesCard,
+  renderDayFilterBar,
   renderDropzone,
   renderEmptySampleCard,
   renderErrorsTable,
@@ -31,6 +32,7 @@ import {
   renderStepHeader,
   renderStepper,
   severityBadge,
+  shortMethodInfo,
   showToast,
 } from './ui.js';
 
@@ -51,6 +53,7 @@ function currentSettingsPayload() {
     alpha: Number(tt.alpha),
     beta: Number(tt.beta),
     gap: Number(tt.gap),
+    col_gap: Math.max(1, Number(tt.colGap)),
     max_courses_per_room: Number(tt.maxCoursesPerRoom),
   };
 }
@@ -66,6 +69,11 @@ export function resetTimetableResults() {
   tt.violations = [];
   tt.verified = false;
   tt.skipped = [];
+  tt.roomAllocations = [];
+  tt.allocationsByCourse = {};
+  tt.roomsUsed = 0;
+  tt.scheduleDay = '';
+  tt.roomAllocDay = '';
   tt.fixedCount = 0;
   tt.checkCount = 0;
   tt.activeRunId = null;
@@ -109,14 +117,17 @@ export async function restoreTimetableRun(runId, preloaded = null) {
     tt.courses = payload.inputs.courses.map((c) => ({
       course_code: c.course_code,
       duration_minutes: Number(c.duration_minutes),
+      section: c.section || '',
+      teacher_name: c.teacher_name || '',
     }));
     tt.dates = [...payload.settings.dates];
     tt.dayStart = payload.settings.day_start;
     tt.dayEnd = payload.settings.day_end;
     tt.waitMinutes = Number(payload.settings.wait_minutes);
-    tt.alpha = Number(payload.settings.alpha ?? 1.0);
-    tt.beta = Number(payload.settings.beta ?? 1.0);
-    tt.gap = Number(payload.settings.gap ?? 1);
+    tt.alpha = Math.min(5, Math.max(0, Math.round(Number(payload.settings.alpha ?? 1))));
+    tt.beta = Math.min(3, Math.max(0, Math.round(Number(payload.settings.beta ?? 1) * 2) / 2));
+    tt.gap = Number(payload.settings.gap ?? 0);
+    tt.colGap = Math.max(1, Number(payload.settings.col_gap ?? 1));
     tt.maxCoursesPerRoom = Number(payload.settings.max_courses_per_room ?? 2);
     tt.timeLimit = Number(payload.time_limit_seconds ?? 60);
     tt.seed = Number(payload.seed ?? 42);
@@ -135,6 +146,12 @@ export async function restoreTimetableRun(runId, preloaded = null) {
     tt.daySlots = evaluated.day_slots || [];
     tt.dateOptions = evaluated.date_options || [];
     tt.sessionOptions = evaluated.session_options || [];
+    tt.roomAllocations = evaluated.room_allocations || [];
+    tt.allocationsByCourse = evaluated.allocations_by_course || {};
+    tt.roomsUsed = Number(evaluated.rooms_used || 0);
+    tt.courseSections = evaluated.course_sections || {};
+    tt.scheduleDay = '';
+    tt.roomAllocDay = '';
     tt.resultMeta = {
       method: job.method,
       duration_seconds: Number(job.duration_seconds || 0),
@@ -249,13 +266,13 @@ function renderStep2Times() {
         <div class="accordion-body">
           <div class="form-grid-2">
             <div class="field">
-              <label class="field-label" for="tt-alpha">Keep the exam week short (importance)</label>
-              ${renderNumberStepper({ id: 'tt-alpha', value: tt.alpha, min: 0, step: 0.5 })}
+              <label class="field-label" for="tt-alpha">Keep the exam week short (0–5 levels)</label>
+              ${renderNumberStepper({ id: 'tt-alpha', value: tt.alpha, min: 0, max: 5, step: 1 })}
               <span class="field-hint">${esc(help.alpha[1])}</span>
             </div>
             <div class="field">
-              <label class="field-label" for="tt-beta">Give students rest days between exams (importance)</label>
-              ${renderNumberStepper({ id: 'tt-beta', value: tt.beta, min: 0, step: 0.5 })}
+              <label class="field-label" for="tt-beta">Rest days between exams (0–3 days)</label>
+              ${renderNumberStepper({ id: 'tt-beta', value: tt.beta, min: 0, max: 3, step: 0.5 })}
               <span class="field-hint">${esc(help.beta[1])}</span>
             </div>
           </div>
@@ -274,7 +291,9 @@ function renderStep3Courses() {
   const tt = store.tt;
   const guide = store.bootstrap.guide;
   const help = guide.help;
-  const rowsList = tt.courses.length ? tt.courses : [{ course_code: '', duration_minutes: 120 }];
+  const rowsList = tt.courses.length
+    ? tt.courses
+    : [{ course_code: '', section: '', teacher_name: '', duration_minutes: 120 }];
 
   const rowsHtml = rowsList
     .map(
@@ -282,6 +301,12 @@ function renderStep3Courses() {
       <tr data-course-row="${idx}">
         <td>
           <input class="input input-sm tt-course-code" type="text" placeholder="e.g. C001" value="${esc(c.course_code)}">
+        </td>
+        <td>
+          <input class="input input-sm tt-course-section" type="text" placeholder="e.g. BSCS-A" value="${esc(c.section || '')}">
+        </td>
+        <td>
+          <input class="input input-sm tt-course-teacher" type="text" placeholder="e.g. Dr. Nadia Khan" value="${esc(c.teacher_name || '')}">
         </td>
         <td>
           <input class="input input-sm tt-course-dur" type="number" min="1" max="600" step="5" value="${esc(c.duration_minutes)}">
@@ -325,10 +350,10 @@ function renderStep3Courses() {
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="tt-add-course-btn">+ Add course</button>
       </div>
-      <div class="table-scroll">
+      <div class="table-scroll table-scroll-bounded">
         <table class="data-table" id="tt-courses-table">
           <thead>
-            <tr><th>Course code</th><th>Duration (minutes)</th><th>Action</th></tr>
+            <tr><th>Course code</th><th>Section</th><th>Teacher</th><th>Duration (min)</th><th>Action</th></tr>
           </thead>
           <tbody id="tt-courses-tbody">${rowsHtml}</tbody>
         </table>
@@ -391,7 +416,7 @@ function renderStep4Students() {
           })}
           ${renderDropzone({
             id: 'tt-attendance-files',
-            label: 'Class attendance lists (attendance_<course>.csv)',
+            label: 'Attendance lists (attendance_<course>.csv)',
             accept: '.csv',
             multiple: true,
             required: true,
@@ -458,11 +483,16 @@ function renderStep5Readiness() {
 
   return `
     <form class="card" id="tt-form-readiness">
-      <div class="form-grid-2">
+      <div class="form-grid-3">
         <div class="field">
           <label class="field-label" for="tt-gap">Empty-row gap</label>
           ${renderNumberStepper({ id: 'tt-gap', value: tt.gap, min: 0, max: 5, step: 1 })}
-          <span class="field-hint">${esc(help.gap[1])}</span>
+          <span class="field-hint">Empty rows between occupied rows (0–5)</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="tt-col-gap">Empty-column gap</label>
+          ${renderNumberStepper({ id: 'tt-col-gap', value: tt.colGap, min: 1, max: 5, step: 1, required: true })}
+          <span class="field-hint">Minimum 1 empty column between students (1–5)</span>
         </div>
         <div class="field">
           <label class="field-label" for="tt-max-courses">Max courses per room</label>
@@ -622,8 +652,14 @@ function renderStep6Generate() {
 
       <div id="tt-generate-errors"></div>
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary" id="tt-generate-btn">
-          ${tt.mode === 'upload' ? 'Check timetable' : 'Generate'}
+        <button type="submit" class="btn btn-primary" id="tt-generate-btn" ${tt.job && (tt.job.status === 'pending' || tt.job.status === 'running') ? 'disabled' : ''}>
+          ${
+            tt.job && (tt.job.status === 'pending' || tt.job.status === 'running')
+              ? 'Generating…'
+              : tt.mode === 'upload'
+              ? 'Check timetable'
+              : 'Generate'
+          }
         </button>
       </div>
     </form>
@@ -636,14 +672,20 @@ function renderStep7Review() {
   const guide = store.bootstrap.guide;
   const entries = tt.timetable || [];
   const meta = tt.resultMeta || { method: 'mrv_fc', duration_seconds: 0 };
+  const roomAllocs = tt.roomAllocations || [];
+  const allocByCourse = tt.allocationsByCourse || {};
+  const roomsUsed =
+    Number(tt.roomsUsed || 0) ||
+    new Set(roomAllocs.map((r) => `${r.building_id}-${r.room_id}`)).size;
 
   const distinctDays = new Set(entries.map((e) => e.date)).size;
+  const mInfo = shortMethodInfo(meta.method);
   const kpis = [
-    ['Method', humanMethodName(meta.method)],
+    ['Method', mInfo.short, { sub: mInfo.sub, title: mInfo.full, isText: true }],
     ['Time', `${Number(meta.duration_seconds || 0).toFixed(2)} s`],
     ['Days used', String(distinctDays)],
     ['Exams', String(entries.length)],
-    ['Clashes fixed', String(tt.fixedCount)],
+    ['Rooms assigned', String(roomsUsed)],
   ];
 
   const clashCount = Math.max(tt.clashes.length, tt.violations.length);
@@ -659,8 +701,29 @@ function renderStep7Review() {
 
   const clashCodes = new Set(tt.clashes.map((c) => c.course_code));
   const sortedDays = Array.from(new Set(entries.map((e) => e.date))).sort();
+  if (tt.scheduleDay !== '__all__' && (!tt.scheduleDay || !sortedDays.includes(tt.scheduleDay))) {
+    tt.scheduleDay = sortedDays[0] || '';
+  }
+  const schedCounts = {};
+  const clashDays = new Set();
+  for (const d of sortedDays) {
+    const dItems = entries.filter((e) => e.date === d);
+    schedCounts[d] = dItems.length;
+    if (dItems.some((e) => clashCodes.has(e.course_code))) clashDays.add(d);
+  }
+  const schedVisibleDays =
+    tt.scheduleDay === '__all__' ? sortedDays : tt.scheduleDay ? [tt.scheduleDay] : [];
+  const schedFilterHtml = renderDayFilterBar({
+    id: 'tt-sched-day-select',
+    days: sortedDays,
+    selectedDay: tt.scheduleDay,
+    countsByDay: schedCounts,
+    countUnit: 'exam(s)',
+    alertDays: clashDays,
+    includeAll: true,
+  });
 
-  const dayCardsHtml = sortedDays
+  const examDayCardsInner = schedVisibleDays
     .map((day) => {
       const dayEntries = entries
         .filter((e) => e.date === day)
@@ -688,6 +751,12 @@ function renderStep7Review() {
                 `<option value="${n}" ${n === Number(e.session_index) + 1 ? 'selected' : ''}>S${n}</option>`
             )
             .join('');
+          const alloc = allocByCourse[e.course_code] || {};
+          const sec = e.section || tt.courseSections?.[e.course_code] || '—';
+          const teacher = e.teacher_name || alloc.teacher_name || '—';
+          const bDisp = e.building_display || alloc.building_display || '—';
+          const fDisp = e.floor_display !== undefined && e.floor_display !== '' ? e.floor_display : (alloc.floor_display || '—');
+          const rDisp = e.room_display || alloc.room_display || '—';
           return `
             <tr>
               <td><select class="select select-sm tt-move-date" data-course="${esc(e.course_code)}" data-orig-sess="${Math.max(0, Number(e.session_index))}">${dateOpts}</select></td>
@@ -695,8 +764,12 @@ function renderStep7Review() {
               <td>${esc(e.start)}</td>
               <td>${esc(e.end)}</td>
               <td><strong>${esc(e.course_code)}</strong></td>
+              <td>${esc(sec)}</td>
+              <td>${esc(teacher)}</td>
               <td>${Number(e.student_count)}</td>
-              <td>${e.pinned ? severityBadge('soft', 'Moved') : '—'}</td>
+              <td>${esc(bDisp)}</td>
+              <td>${esc(fDisp)}</td>
+              <td>${esc(rDisp)}</td>
             </tr>
           `;
         })
@@ -711,10 +784,10 @@ function renderStep7Review() {
               ${badge}
             </div>
           </div>
-          <div class="table-scroll">
+          <div class="table-scroll table-scroll-bounded">
             <table class="data-table">
               <thead>
-                <tr><th>Date</th><th>Session</th><th>Start</th><th>End</th><th>Course</th><th>Students</th><th>Moved</th></tr>
+                <tr><th>Date</th><th>Session</th><th>Start</th><th>End</th><th>Course</th><th>Section</th><th>Teacher</th><th>Students</th><th>Building</th><th>Floor</th><th>Room(s)</th></tr>
               </thead>
               <tbody>${rows}</tbody>
             </table>
@@ -723,6 +796,75 @@ function renderStep7Review() {
       `;
     })
     .join('');
+
+  const examDayCardsHtml = `
+    ${schedFilterHtml}
+    ${
+      tt.scheduleDay === '__all__' && schedVisibleDays.length > 1
+        ? `<div class="day-cards-viewport">${examDayCardsInner}</div>`
+        : examDayCardsInner
+    }
+  `;
+
+  const allocDays = Array.from(new Set(roomAllocs.map((r) => r.date))).sort();
+  if (tt.roomAllocDay !== '__all__' && (!tt.roomAllocDay || !allocDays.includes(tt.roomAllocDay))) {
+    tt.roomAllocDay = allocDays[0] || '';
+  }
+  const allocCounts = {};
+  for (const d of allocDays) {
+    allocCounts[d] = roomAllocs.filter((r) => r.date === d).length;
+  }
+  const allocVisibleDays =
+    tt.roomAllocDay === '__all__' ? allocDays : tt.roomAllocDay ? [tt.roomAllocDay] : [];
+  const allocFilterHtml = renderDayFilterBar({
+    id: 'tt-alloc-day-select',
+    days: allocDays,
+    selectedDay: tt.roomAllocDay,
+    countsByDay: allocCounts,
+    countUnit: 'room block(s)',
+    includeAll: true,
+  });
+  const roomAllocInner = allocVisibleDays
+    .map((day) => {
+      const dayRows = roomAllocs.filter((r) => r.date === day);
+      const { weekday } = formatDateWithWeekday(day);
+      const totalSeated = dayRows.reduce((acc, r) => acc + Number(r.students_seated || 0), 0);
+      return `
+        <div class="day-card">
+          <div class="day-banner">
+            <div class="day-title">${esc(day)} (${esc(weekday)})</div>
+            <div class="day-meta">${dayRows.length} room block(s) · ${totalSeated} student seatings</div>
+          </div>
+          <div class="table-scroll table-scroll-bounded">
+            <table class="data-table">
+              <thead>
+                <tr><th>Start</th><th>End</th><th>Building</th><th>Floor</th><th>Room</th><th>Course</th><th>Section</th><th>Teacher</th><th>Seated</th><th>Rows used</th></tr>
+              </thead>
+              <tbody>
+                ${dayRows
+                  .map(
+                    (r) =>
+                      `<tr><td>${esc(r.start)}</td><td>${esc(r.end)}</td><td>${esc(r.building_display || r.building_id)}</td><td>${esc(r.floor)}</td><td>${esc(r.room_id)}</td><td><strong>${esc(r.course_code)}</strong></td><td>${esc(r.section || '—')}</td><td>${esc(r.teacher_name || '—')}</td><td>${Number(r.students_seated)}</td><td>${esc(r.rows_used)}</td></tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const roomAllocCardsHtml = allocDays.length
+    ? `
+      ${allocFilterHtml}
+      ${
+        tt.roomAllocDay === '__all__' && allocVisibleDays.length > 1
+          ? `<div class="day-cards-viewport">${roomAllocInner}</div>`
+          : roomAllocInner
+      }
+    `
+    : `<p class="field-hint">${tt.verified ? 'No room blocks assigned yet.' : 'Fix all clashes to compute verified room allocations.'}</p>`;
 
   const hasPinned = entries.some((e) => e.pinned) && tt.originalTimetable;
 
@@ -786,17 +928,19 @@ function renderStep7Review() {
         </div>
         <div class="download-list">
           <div class="download-row">
-            <strong>Timetable Schedule (Excel — all days)</strong>
+            <strong>Timetable Schedule (Excel — all days, Section, Teacher &amp; Venue)</strong>
             <button type="button" class="btn btn-secondary btn-sm tt-dl-btn" data-fmt="schedule_xlsx" data-name="timetable_schedule_${today}.xlsx">Download .xlsx</button>
           </div>
           <div class="download-row">
-            <strong>Timetable Visual Report (PDF)</strong>
+            <strong>Timetable Visual Report (PDF — Calendar Grid, Section &amp; Venue)</strong>
             <button type="button" class="btn btn-secondary btn-sm tt-dl-btn" data-fmt="pdf" data-name="timetable_${today}.pdf">Download .pdf</button>
           </div>
         </div>
       </div>
     `
     : `<div class="alert alert-info"><span>${esc(guide.msg.tt_xlsx_later)}</span></div>`;
+
+  const activeTab = tt.activeTab === 'rooms' ? 'rooms' : 'schedule';
 
   return `
     ${renderKpiCards(kpis)}
@@ -811,22 +955,30 @@ function renderStep7Review() {
       </p>
     </div>
     ${statusBanner}
-    <div class="review-split">
-      <div class="card">
-        <div class="panel-header-bar">
-          <h3>Calendar grid</h3>
-        </div>
-        ${renderCalendarGrid(entries, tt.colors || {})}
-      </div>
-      <div class="card">
-        <div class="panel-header-bar">
-          <h3>Schedule table</h3>
-          ${hasPinned ? `<button type="button" class="btn btn-outline btn-sm" id="tt-reset-edits-btn">Reset edits</button>` : ''}
-        </div>
-        <p class="field-hint">Broken by exam day. Change Date or Session to move an exam — visuals and checks update automatically.</p>
+    <div class="card">
+      <div class="panel-header-bar">
+        <h3>Calendar grid</h3>
         ${slotPills ? `<div class="slot-strip">${slotPills}</div>` : ''}
-        ${dayCardsHtml}
       </div>
+      <p class="field-hint">Visual overview showing Course, Section, and assigned Building / Floor / Room(s).</p>
+      ${renderCalendarGrid(entries, tt.colors || {}, { allocationsByCourse: allocByCourse, courseSections: tt.courseSections || {} })}
+    </div>
+    <div class="card">
+      <div class="card-header-row">
+        <div class="tabs-bar">
+          <button type="button" class="tab-btn ${activeTab === 'schedule' ? 'active' : ''}" data-tt-tab="schedule">Exam schedule</button>
+          <button type="button" class="tab-btn ${activeTab === 'rooms' ? 'active' : ''}" data-tt-tab="rooms">Room allocation</button>
+        </div>
+        ${hasPinned ? `<button type="button" class="btn btn-outline btn-sm" id="tt-reset-edits-btn">Reset edits</button>` : ''}
+      </div>
+      <p class="field-hint">
+        ${
+          activeTab === 'schedule'
+            ? 'Broken by exam day. Change Date or Session to move an exam — venue allocations, visuals, and checks update automatically.'
+            : 'Verified room allocation breakdown by exam day, matching Seating Arrangement room blocks.'
+        }
+      </p>
+      ${activeTab === 'schedule' ? examDayCardsHtml : roomAllocCardsHtml}
     </div>
     ${skippedHtml}
     ${clashesHtml}
@@ -841,12 +993,29 @@ function attachStepHandlers(container) {
   initDropzones(container);
 
   container.querySelectorAll('[data-step-jump]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       if (!btn.classList.contains('step-clickable')) return;
       const target = Number(btn.getAttribute('data-step-jump'));
       if (target >= 1 && target <= 7) {
         stopPolling();
         tt.step = target;
+        if (target === 5 && tt.inputs) {
+          try {
+            const res = await apiJson('/api/timetable/readiness', {
+              method: 'POST',
+              body: JSON.stringify({
+                inputs: tt.inputs,
+                settings: currentSettingsPayload(),
+                time_limit_seconds: tt.timeLimit,
+              }),
+            });
+            tt.readiness = res.items || [];
+            tt.recommendation = res.recommendation || null;
+            tt.valid[5] = true;
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
         rerender();
       }
     });
@@ -958,13 +1127,28 @@ function attachStepHandlers(container) {
         msg.innerHTML = `<div class="alert alert-error"><span>${esc(store.bootstrap.guide.msg.tt_day_before_start)}</span></div>`;
         return;
       }
+      if (!Number.isFinite(alpha) || !Number.isInteger(alpha) || alpha < 0 || alpha > 5) {
+        tt.valid[2] = false;
+        msg.innerHTML = `<div class="alert alert-error"><span>Keep the exam week short must be a whole level between 0 and 5.</span></div>`;
+        return;
+      }
+      if (
+        !Number.isFinite(beta) ||
+        beta < 0 ||
+        beta > 3 ||
+        Math.abs(beta * 2 - Math.round(beta * 2)) > 1e-9
+      ) {
+        tt.valid[2] = false;
+        msg.innerHTML = `<div class="alert alert-error"><span>Rest days between exams must be between 0 and 3 days in 0.5-day increments.</span></div>`;
+        return;
+      }
       const changed = dayStart !== tt.dayStart || dayEnd !== tt.dayEnd || wait !== tt.waitMinutes;
       const weightsChanged = alpha !== tt.alpha || beta !== tt.beta;
       tt.dayStart = dayStart;
       tt.dayEnd = dayEnd;
       tt.waitMinutes = wait;
       tt.alpha = alpha;
-      tt.beta = beta;
+      tt.beta = Math.round(beta * 2) / 2;
       if (changed || weightsChanged) resetTimetableResults();
       if (changed) tt.valid[5] = false;
       tt.valid[2] = true;
@@ -978,11 +1162,16 @@ function attachStepHandlers(container) {
     const readCoursesRows = () =>
       Array.from(coursesTbody.querySelectorAll('tr')).map((tr) => ({
         course_code: tr.querySelector('.tt-course-code').value.trim(),
+        section: tr.querySelector('.tt-course-section')?.value.trim() || '',
+        teacher_name: tr.querySelector('.tt-course-teacher')?.value.trim() || '',
         duration_minutes: tr.querySelector('.tt-course-dur').value.trim(),
       }));
 
     document.getElementById('tt-add-course-btn')?.addEventListener('click', () => {
-      tt.courses = [...readCoursesRows(), { course_code: '', duration_minutes: 120 }];
+      tt.courses = [
+        ...readCoursesRows(),
+        { course_code: '', section: '', teacher_name: '', duration_minutes: 120 },
+      ];
       rerender();
     });
 
@@ -1145,11 +1334,21 @@ function attachStepHandlers(container) {
     formReady.addEventListener('submit', async (e) => {
       e.preventDefault();
       const gap = Number(document.getElementById('tt-gap').value);
+      const colGap = Number(document.getElementById('tt-col-gap').value);
       const maxC = Number(document.getElementById('tt-max-courses').value);
-      if (gap !== tt.gap || maxC !== tt.maxCoursesPerRoom) {
+      if (!Number.isFinite(colGap) || colGap < 1 || colGap > 5) {
+        showToast('Column gap must be at least 1 (1–5).', 'error');
+        return;
+      }
+      if (!Number.isFinite(gap) || gap < 0 || gap > 5) {
+        showToast('Empty-row gap must be between 0 and 5.', 'error');
+        return;
+      }
+      if (gap !== tt.gap || colGap !== tt.colGap || maxC !== tt.maxCoursesPerRoom) {
         resetTimetableResults();
       }
       tt.gap = gap;
+      tt.colGap = colGap;
       tt.maxCoursesPerRoom = maxC;
       try {
         const res = await apiJson('/api/timetable/readiness', {
@@ -1217,6 +1416,10 @@ function attachStepHandlers(container) {
           tt.daySlots = res.day_slots || [];
           tt.dateOptions = res.date_options || [];
           tt.sessionOptions = res.session_options || [];
+          tt.roomAllocations = res.room_allocations || [];
+          tt.allocationsByCourse = res.allocations_by_course || {};
+          tt.roomsUsed = Number(res.rooms_used || 0);
+          tt.courseSections = res.course_sections || {};
           tt.checkCount = res.check_count || 0;
           tt.fixedCount = 0;
           tt.workerId = 'in-process-check';
@@ -1260,12 +1463,17 @@ function attachStepHandlers(container) {
       }
     });
 
-    // Live 1s polling when pending/running
+    // Live 500ms polling when pending/running with inFlight guard
     if (tt.activeRunId && tt.job && (tt.job.status === 'pending' || tt.job.status === 'running')) {
       stopPolling();
+      let pollErrors = 0;
+      let inFlight = false;
       store.pollTimer = setInterval(async () => {
+        if (inFlight) return;
+        inFlight = true;
         try {
           const data = await apiJson(`/api/jobs/${encodeURIComponent(tt.activeRunId)}`);
+          pollErrors = 0;
           tt.job = data.job;
           const panel = document.getElementById('tt-job-panel');
           if (panel) panel.innerHTML = renderJobPanelHtml(tt.job);
@@ -1275,16 +1483,56 @@ function attachStepHandlers(container) {
             if (tt.job.status === 'done' && tt.job.outcome === 'success') {
               await restoreTimetableRun(tt.activeRunId);
               rerender();
+            } else {
+              rerender();
             }
           }
-        } catch {
-          stopPolling();
+        } catch (err) {
+          pollErrors += 1;
+          if (pollErrors >= 3) {
+            stopPolling();
+            showToast(`Status polling stopped: ${err.message}`, 'warn');
+            rerender();
+          }
+        } finally {
+          inFlight = false;
         }
-      }, 1000);
+      }, 500);
     }
   }
 
   // Step 7 handlers
+  container.querySelectorAll('[data-tt-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tt.activeTab = btn.getAttribute('data-tt-tab') === 'rooms' ? 'rooms' : 'schedule';
+      rerender();
+    });
+  });
+
+  document.getElementById('tt-sched-day-select')?.addEventListener('change', (e) => {
+    tt.scheduleDay = e.target.value;
+    rerender();
+  });
+
+  document.getElementById('tt-alloc-day-select')?.addEventListener('change', (e) => {
+    tt.roomAllocDay = e.target.value;
+    rerender();
+  });
+
+  container.querySelectorAll('.day-pill[data-day-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-day-target');
+      const val = btn.getAttribute('data-day-pick');
+      if (target === 'tt-sched-day-select') {
+        tt.scheduleDay = val;
+        rerender();
+      } else if (target === 'tt-alloc-day-select') {
+        tt.roomAllocDay = val;
+        rerender();
+      }
+    });
+  });
+
   const applyMove = async (courseCode, choice) => {
     try {
       const res = await apiJson('/api/timetable/move', {
@@ -1308,6 +1556,10 @@ function attachStepHandlers(container) {
       tt.daySlots = res.day_slots || [];
       tt.dateOptions = res.date_options || [];
       tt.sessionOptions = res.session_options || [];
+      tt.roomAllocations = res.room_allocations || [];
+      tt.allocationsByCourse = res.allocations_by_course || {};
+      tt.roomsUsed = Number(res.rooms_used || 0);
+      tt.courseSections = res.course_sections || {};
       tt.fixedCount += 1;
       tt.valid[7] = tt.verified;
       if (tt.verified) {
@@ -1368,14 +1620,22 @@ function attachStepHandlers(container) {
           skipped: [],
         }),
       });
+      tt.timetable = res.timetable || tt.timetable;
       tt.clashes = res.clashes || [];
       tt.violations = res.violations || [];
       tt.verified = Boolean(res.verified);
       tt.colors = res.colors || {};
+      tt.roomAllocations = res.room_allocations || [];
+      tt.allocationsByCourse = res.allocations_by_course || {};
+      tt.roomsUsed = Number(res.rooms_used || 0);
+      tt.courseSections = res.course_sections || {};
       tt.valid[7] = tt.verified;
       if (tt.verified) {
         store.handoffTimetable = tt.timetable;
         store.handoffInputs = tt.inputs;
+      } else {
+        store.handoffTimetable = null;
+        store.handoffInputs = null;
       }
       rerender();
     } catch (err) {

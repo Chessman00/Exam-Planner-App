@@ -19,6 +19,7 @@ import {
   initNumberSteppers,
   promptLoadSample,
   renderCleaningFixesCard,
+  renderDayFilterBar,
   renderDropzone,
   renderEmptySampleCard,
   renderErrorsTable,
@@ -30,6 +31,7 @@ import {
   renderStepHeader,
   renderStepper,
   severityBadge,
+  shortMethodInfo,
   showToast,
 } from './ui.js';
 
@@ -51,6 +53,15 @@ function resetSeatingResults() {
   se.stats = null;
   se.roomSchedule = [];
   se.studentSeats = [];
+  se.buildings = [];
+  se.courseSections = {};
+  se.roomScheduleDay = '';
+  se.studentSeatsDay = '';
+  se.studentSeatsQuery = '';
+  se.previewSession = '';
+  se.previewBuilding = '';
+  se.previewFloor = '';
+  se.previewRoom = '';
   se.activeRunId = null;
   se.job = null;
   se.valid[6] = false;
@@ -60,9 +71,14 @@ function resetSeatingResults() {
 export function syncSeatingHandoff() {
   const se = store.se;
   const handoff = store.handoffTimetable;
-  if (handoff && (!se.timetable || (se.source === 'handoff' && se.timetable !== handoff))) {
+  if (
+    handoff &&
+    se._lastHandoff !== handoff &&
+    (!se.timetable || se.source === 'sample' || se.source === 'handoff')
+  ) {
     se.timetable = handoff;
     se.source = 'handoff';
+    se._lastHandoff = handoff;
     se.valid[1] = true;
     const inp = store.handoffInputs;
     if (inp) {
@@ -70,18 +86,26 @@ export function syncSeatingHandoff() {
       se.people = { students: inp.students, attendance: inp.attendance };
       se.valid[2] = true;
       se.valid[3] = true;
+      if (store.tt) {
+        se.gap = Number(store.tt.gap ?? 0);
+        se.colGap = Math.max(1, Number(store.tt.colGap ?? 1));
+        se.maxCoursesPerRoom = Number(store.tt.maxCoursesPerRoom ?? 2);
+      }
       se.valid[4] = true;
     }
     se.inputs = null;
     resetSeatingResults();
-  } else if (!handoff && se.source === 'handoff' && se.timetable !== null) {
-    se.timetable = null;
-    se.source = 'upload';
-    se.inputs = null;
-    se.valid[1] = false;
-    se.valid[5] = false;
-    resetSeatingResults();
-    se.step = 1;
+  } else if (!handoff) {
+    se._lastHandoff = null;
+    if (se.source === 'handoff' && se.timetable !== null && !se.assignments) {
+      se.timetable = null;
+      se.source = 'upload';
+      se.inputs = null;
+      se.valid[1] = false;
+      se.valid[5] = false;
+      resetSeatingResults();
+      se.step = 1;
+    }
   }
 }
 
@@ -111,6 +135,8 @@ export async function restoreSeatingRun(runId, preloaded = null) {
   se.activeRunId = runId;
   se.job = job;
   se.workerId = job.worker_id || 'local-worker';
+  // Acknowledge current handoff reference so syncSeatingHandoff() never wipes this restored run.
+  se._lastHandoff = store.handoffTimetable || null;
 
   if (payload?.inputs && payload?.timetable) {
     const inp = payload.inputs;
@@ -119,7 +145,8 @@ export async function restoreSeatingRun(runId, preloaded = null) {
     se.runTimetable = payload.timetable;
     se.campus = { buildings: inp.buildings, rooms: inp.rooms, blocked: inp.blocked };
     se.people = { students: inp.students, attendance: inp.attendance };
-    se.gap = Number(payload.gap ?? 1);
+    se.gap = Number(payload.gap ?? 0);
+    se.colGap = Math.max(1, Number(payload.col_gap ?? 1));
     se.maxCoursesPerRoom = Number(payload.max_courses_per_room ?? 2);
     se.timeLimit = Number(payload.time_limit_seconds ?? 60);
     se.seed = Number(payload.seed ?? 42);
@@ -138,8 +165,17 @@ export async function restoreSeatingRun(runId, preloaded = null) {
     se.colors = evaluated.colors || {};
     se.roomSchedule = evaluated.room_schedule || [];
     se.studentSeats = evaluated.student_seats || [];
+    se.buildings = evaluated.buildings || [];
     se.roomOptions = evaluated.room_options || [];
     se.blocked = evaluated.blocked || [];
+    se.courseSections = evaluated.course_sections || {};
+    se.roomScheduleDay = '';
+    se.studentSeatsDay = '';
+    se.studentSeatsQuery = '';
+    se.previewSession = '';
+    se.previewBuilding = '';
+    se.previewFloor = '';
+    se.previewRoom = '';
     se.resultMeta = {
       method: job.method,
       duration_seconds: Number(job.duration_seconds || 0),
@@ -174,6 +210,13 @@ function renderStep1Timetable() {
     se.timetable === null && !store.sampleLoaded ? renderEmptySampleCard('se-sample-shortcut-1') : '';
 
   const hasHandoff = Boolean(store.handoffTimetable);
+  const hasSample = Boolean(store.sampleTimetable);
+  let activeSource = se.source;
+  if (activeSource === 'handoff' && !hasHandoff) {
+    activeSource = hasSample ? 'sample' : 'upload';
+  } else if (activeSource === 'sample' && !hasSample) {
+    activeSource = hasHandoff ? 'handoff' : 'upload';
+  }
   const sessions = sessionsOf(se.timetable);
   const okBanner =
     se.valid[1] && se.timetable
@@ -205,16 +248,21 @@ function renderStep1Timetable() {
         <div class="radio-group">
           ${
             hasHandoff
-              ? `<label class="radio-card"><input type="radio" name="se-source" value="handoff" ${se.source === 'handoff' ? 'checked' : ''}><span>Use the timetable from the Timetable Scheduler</span></label>`
+              ? `<label class="radio-card"><input type="radio" name="se-source" value="handoff" ${activeSource === 'handoff' ? 'checked' : ''}><span>Use the timetable from the Timetable Scheduler</span></label>`
+              : ''
+          }
+          ${
+            hasSample
+              ? `<label class="radio-card"><input type="radio" name="se-source" value="sample" ${activeSource === 'sample' ? 'checked' : ''}><span>Use preloaded sample timetable (verified)</span></label>`
               : ''
           }
           <label class="radio-card">
-            <input type="radio" name="se-source" value="upload" ${!hasHandoff || se.source === 'upload' ? 'checked' : ''}>
+            <input type="radio" name="se-source" value="upload" ${activeSource === 'upload' ? 'checked' : ''}>
             <span>Upload a timetable file</span>
           </label>
         </div>
       </div>
-      <div id="se-tt-upload-box" ${hasHandoff && se.source === 'handoff' ? 'hidden' : ''}>
+      <div id="se-tt-upload-box" ${activeSource !== 'upload' ? 'hidden' : ''}>
         ${renderDropzone({
           id: 'se-tt-file',
           label: 'Timetable file (.csv or .xlsx)',
@@ -254,7 +302,7 @@ function renderStep2Campus() {
   return `
     ${sampleCard}
     <form class="card" id="se-form-campus">
-      <div class="form-grid-2">
+      <div class="dropzone-grid-2">
         ${renderDropzone({
           id: 'se-buildings-file',
           label: 'Campus buildings (buildings.csv)',
@@ -317,7 +365,7 @@ function renderStep3Students() {
   return `
     ${sampleCard}
     <form class="card" id="se-form-students">
-      <div class="card-grid-2">
+      <div class="dropzone-grid-2">
         ${renderDropzone({
           id: 'se-students-file',
           label: 'Student list (students.csv)',
@@ -330,7 +378,7 @@ function renderStep3Students() {
         })}
         ${renderDropzone({
           id: 'se-attendance-files',
-          label: 'Class attendance lists (attendance_<course>.csv)',
+          label: 'Attendance lists (attendance_<course>.csv)',
           accept: '.csv',
           multiple: true,
           required: true,
@@ -367,16 +415,21 @@ function renderStep4Settings() {
   ).join('');
 
   const okBanner = se.valid[4]
-    ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> Gap ${se.gap} · Max courses/room ${se.maxCoursesPerRoom} · ${esc(humanMethodName(se.method))} · ${se.timeLimit} s.</div></div>`
+    ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> Row gap ${se.gap} · Column gap ${se.colGap} · Max courses/room ${se.maxCoursesPerRoom} · ${esc(humanMethodName(se.method))} · ${se.timeLimit} s.</div></div>`
     : '';
 
   return `
     <form class="card" id="se-form-settings">
-      <div class="form-grid-2">
+      <div class="form-grid-3">
         <div class="field">
           <label class="field-label" for="se-gap">Empty-row gap</label>
           ${renderNumberStepper({ id: 'se-gap', value: se.gap, min: 0, max: 5, step: 1 })}
-          <span class="field-hint">${esc(help.gap[1])}</span>
+          <span class="field-hint">Empty rows between occupied rows (0–5)</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="se-col-gap">Empty-column gap</label>
+          ${renderNumberStepper({ id: 'se-col-gap', value: se.colGap, min: 1, max: 5, step: 1, required: true })}
+          <span class="field-hint">Minimum 1 empty column between students (1–5)</span>
         </div>
         <div class="field">
           <label class="field-label" for="se-max-courses">Max courses per room</label>
@@ -518,10 +571,14 @@ function renderStep6Generate() {
   `
   ).join('');
 
+  const isRunning = Boolean(
+    se.job && (se.job.status === 'pending' || se.job.status === 'running')
+  );
+
   return `
     ${recBanner}
     <form class="card" id="se-form-generate">
-      <p>Empty-row gap: <strong>${se.gap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
+      <p>Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
       <details class="accordion">
         <summary>Advanced options (solver &amp; time limit)</summary>
         <div class="accordion-body">
@@ -537,7 +594,9 @@ function renderStep6Generate() {
         </div>
       </details>
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary">Generate seating</button>
+        <button type="submit" class="btn btn-primary" id="se-generate-btn" ${isRunning ? 'disabled' : ''}>
+          ${isRunning ? 'Generating…' : 'Generate seating'}
+        </button>
       </div>
     </form>
     <div id="se-job-panel">${renderSeatingJobPanelHtml(se.job)}</div>
@@ -551,8 +610,9 @@ function renderStep7Review() {
   const stats = se.stats || { sessions_count: 0, rooms_used: 0, util_pct: 0, students_seated: 0 };
   const assignments = se.assignments || [];
 
+  const mInfo = shortMethodInfo(meta.method);
   const kpis = [
-    ['Method', humanMethodName(meta.method)],
+    ['Method', mInfo.short, { sub: mInfo.sub, title: mInfo.full, isText: true }],
     ['Time', `${Number(meta.duration_seconds || 0).toFixed(2)} s`],
     ['Rooms used', String(stats.rooms_used)],
     ['Utilisation', `${Number(stats.util_pct).toFixed(1)}%`],
@@ -578,18 +638,78 @@ function renderStep7Review() {
       </div>
     `;
 
-  // Room seat map controls
+  // Room seat map controls (Session -> Building -> Floor -> Room)
   const sessKeys = Array.from(new Set(assignments.map((s) => `${s.date}::${s.start}`))).sort();
   if (!se.previewSession || !sessKeys.includes(se.previewSession)) {
     se.previewSession = sessKeys[0] || '';
   }
   const [pDate, pStart] = (se.previewSession || '::').split('::');
   const sessSeats = assignments.filter((s) => s.date === pDate && s.start === pStart);
-  const roomLabels = Array.from(new Set(sessSeats.map((s) => `${s.building_id}-${s.room_id}`))).sort();
+
+  const roomMetaByLabel = new Map((se.roomOptions || []).map((r) => [r.label, r]));
+  const buildingNameById = new Map();
+  for (const b of se.buildings || []) {
+    buildingNameById.set(b.building_id, b.name || b.building_id);
+  }
+  for (const r of se.roomOptions || []) {
+    if (!buildingNameById.has(r.building_id)) {
+      buildingNameById.set(r.building_id, r.building_name || r.building_id);
+    }
+  }
+
+  const usedRoomLabels = Array.from(
+    new Set(sessSeats.map((s) => `${s.building_id}-${s.room_id}`))
+  );
+  const usedRooms = usedRoomLabels
+    .map((lbl) => {
+      const meta = roomMetaByLabel.get(lbl);
+      if (meta) return meta;
+      const sampleSeat = sessSeats.find((s) => `${s.building_id}-${s.room_id}` === lbl);
+      const bId = sampleSeat?.building_id || '';
+      return {
+        label: lbl,
+        building_id: bId,
+        building_name: buildingNameById.get(bId) || bId,
+        room_id: sampleSeat?.room_id || lbl,
+        floor: 0,
+        rows: 0,
+        columns: 0,
+      };
+    })
+    .sort(
+      (a, b) =>
+        a.building_id.localeCompare(b.building_id, undefined, { numeric: true, sensitivity: 'base' }) ||
+        Number(a.floor) - Number(b.floor) ||
+        a.room_id.localeCompare(b.room_id, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
+  const buildingIds = Array.from(new Set(usedRooms.map((r) => r.building_id))).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+  );
+  if (!se.previewBuilding || !buildingIds.includes(se.previewBuilding)) {
+    se.previewBuilding = buildingIds[0] || '';
+  }
+
+  const buildingRooms = usedRooms.filter((r) => r.building_id === se.previewBuilding);
+  const floors = Array.from(new Set(buildingRooms.map((r) => Number(r.floor)))).sort(
+    (a, b) => a - b
+  );
+  const floorStrings = floors.map((f) => String(f));
+  if (
+    se.previewFloor === undefined ||
+    se.previewFloor === null ||
+    !floorStrings.includes(String(se.previewFloor))
+  ) {
+    se.previewFloor = floorStrings[0] ?? '';
+  }
+
+  const floorRooms = buildingRooms.filter((r) => String(r.floor) === String(se.previewFloor));
+  const roomLabels = floorRooms.map((r) => r.label);
   if (!se.previewRoom || !roomLabels.includes(se.previewRoom)) {
     se.previewRoom = roomLabels[0] || '';
   }
-  const pickedRoomMeta = (se.roomOptions || []).find((r) => r.label === se.previewRoom);
+  const pickedRoomMeta =
+    floorRooms.find((r) => r.label === se.previewRoom) || roomMetaByLabel.get(se.previewRoom);
   const roomSeats = sessSeats.filter((s) => `${s.building_id}-${s.room_id}` === se.previewRoom);
   const roomBlocked = (se.blocked || []).filter(
     (b) => `${b.building_id}-${b.room_id}` === se.previewRoom
@@ -602,11 +722,40 @@ function renderStep7Review() {
     if (se.colors[code]) mapColors[code] = se.colors[code];
   }
 
+  const activeBId = pickedRoomMeta?.building_id || se.previewBuilding;
+  const activeBName = pickedRoomMeta?.building_name || buildingNameById.get(activeBId) || activeBId;
+  const buildingDisplay =
+    activeBName && activeBName !== activeBId ? `${activeBId} (${activeBName})` : activeBId;
+  const activeFloor = pickedRoomMeta ? Number(pickedRoomMeta.floor) : Number(se.previewFloor || 0);
+  const activeRoomId = pickedRoomMeta?.room_id || se.previewRoom;
+  const roomCapacity = pickedRoomMeta
+    ? Number(pickedRoomMeta.rows) * Number(pickedRoomMeta.columns)
+    : 0;
+  const roomCourses = Array.from(new Set(roomSeats.map((s) => s.course_code))).sort();
+  const roomCoursesDisplay = roomCourses
+    .map((code) => {
+      const sec = String(se.courseSections?.[code] || '').trim();
+      return sec ? `${code} (${sec})` : code;
+    })
+    .join(', ');
+
+  const roomMetaStripHtml = pickedRoomMeta
+    ? `
+      <div class="room-meta-strip">
+        <span class="room-meta-pill">Building: ${esc(buildingDisplay)}</span>
+        <span class="room-meta-pill">Floor ${esc(activeFloor)}</span>
+        <span class="room-meta-pill">Room ${esc(activeRoomId)}</span>
+        <span class="room-meta-pill">Occupancy: ${roomSeats.length} / ${roomCapacity}</span>
+        <span class="room-meta-pill">Courses: ${esc(roomCoursesDisplay || '—')}</span>
+      </div>
+    `
+    : '';
+
   const roomMapHtml = sessKeys.length
     ? `
       <div class="card">
         <h3>${esc(guide.msg.se_by_day)}</h3>
-        <div class="form-grid-2">
+        <div class="filter-grid-4">
           <div class="field">
             <label class="field-label" for="se-preview-session">Session</label>
             <select class="select" id="se-preview-session">
@@ -619,28 +768,73 @@ function renderStep7Review() {
             </select>
           </div>
           <div class="field">
+            <label class="field-label" for="se-preview-building">Building</label>
+            <select class="select" id="se-preview-building">
+              ${buildingIds
+                .map((bId) => {
+                  const name = buildingNameById.get(bId) || bId;
+                  const lbl = name && name !== bId ? `${bId} — ${name}` : bId;
+                  return `<option value="${esc(bId)}" ${bId === se.previewBuilding ? 'selected' : ''}>${esc(lbl)}</option>`;
+                })
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="se-preview-floor">Floor</label>
+            <select class="select" id="se-preview-floor">
+              ${floors
+                .map(
+                  (fl) =>
+                    `<option value="${esc(fl)}" ${String(fl) === String(se.previewFloor) ? 'selected' : ''}>Floor ${esc(fl)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
             <label class="field-label" for="se-preview-room">Room</label>
             <select class="select" id="se-preview-room">
-              ${roomLabels
-                .map((lbl) => `<option value="${esc(lbl)}" ${lbl === se.previewRoom ? 'selected' : ''}>${esc(lbl)}</option>`)
+              ${floorRooms
+                .map(
+                  (rm) =>
+                    `<option value="${esc(rm.label)}" ${rm.label === se.previewRoom ? 'selected' : ''}>${esc(rm.room_id)}</option>`
+                )
                 .join('')}
             </select>
           </div>
         </div>
+        ${roomMetaStripHtml}
         ${renderRoomSeatMap({
           roomMeta: pickedRoomMeta,
           seats: roomSeats,
           blockedPositions: roomBlocked,
           colors: mapColors,
-          heading: `${se.previewRoom} · ${pDate} ${pStart}`,
+          heading: `Building ${buildingDisplay} · Floor ${activeFloor} · Room ${activeRoomId} · ${pDate} ${pStart}`,
+          courseSections: se.courseSections || {},
         })}
       </div>
     `
     : '';
 
-  // Tab 1: Room schedule by day
+  // Tab 1: Room schedule by day (with day picker & bounded scroll container)
   const rsDays = Array.from(new Set((se.roomSchedule || []).map((r) => r.date))).sort();
-  const roomScheduleHtml = rsDays
+  if (se.roomScheduleDay !== '__all__' && (!se.roomScheduleDay || !rsDays.includes(se.roomScheduleDay))) {
+    se.roomScheduleDay = rsDays[0] || '';
+  }
+  const rsCounts = {};
+  for (const d of rsDays) {
+    rsCounts[d] = (se.roomSchedule || []).filter((r) => r.date === d).length;
+  }
+  const rsVisibleDays =
+    se.roomScheduleDay === '__all__' ? rsDays : se.roomScheduleDay ? [se.roomScheduleDay] : [];
+  const rsFilterHtml = renderDayFilterBar({
+    id: 'se-rs-day-select',
+    days: rsDays,
+    selectedDay: se.roomScheduleDay,
+    countsByDay: rsCounts,
+    countUnit: 'room block(s)',
+    includeAll: true,
+  });
+  const rsCardsInner = rsVisibleDays
     .map((day) => {
       const dayRows = se.roomSchedule.filter((r) => r.date === day);
       const { weekday } = formatDateWithWeekday(day);
@@ -651,14 +845,14 @@ function renderStep7Review() {
             <div class="day-title">${esc(day)} (${esc(weekday)})</div>
             <div class="day-meta">${dayRows.length} room block(s) · ${totalSeated} student seatings</div>
           </div>
-          <div class="table-scroll">
+          <div class="table-scroll table-scroll-bounded">
             <table class="data-table">
-              <thead><tr><th>Start</th><th>End</th><th>Building</th><th>Room</th><th>Course</th><th>Seated</th><th>Rows used</th></tr></thead>
+              <thead><tr><th>Start</th><th>End</th><th>Building</th><th>Floor</th><th>Room</th><th>Course</th><th>Section</th><th>Teacher</th><th>Seated</th><th>Rows used</th></tr></thead>
               <tbody>
                 ${dayRows
                   .map(
                     (r) =>
-                      `<tr><td>${esc(r.start)}</td><td>${esc(r.end)}</td><td>${esc(r.building_id)}</td><td>${esc(r.room_id)}</td><td><strong>${esc(r.course_code)}</strong></td><td>${r.students_seated}</td><td>${esc(r.rows_used)}</td></tr>`
+                      `<tr><td>${esc(r.start)}</td><td>${esc(r.end)}</td><td>${esc(r.building_display || r.building_id)}</td><td>${esc(r.floor ?? '—')}</td><td>${esc(r.room_id)}</td><td><strong>${esc(r.course_code)}</strong></td><td>${esc(r.section || se.courseSections?.[r.course_code] || '—')}</td><td>${esc(r.teacher_name || '—')}</td><td>${r.students_seated}</td><td>${esc(r.rows_used)}</td></tr>`
                   )
                   .join('')}
               </tbody>
@@ -668,12 +862,41 @@ function renderStep7Review() {
       `;
     })
     .join('');
+  const roomScheduleHtml = `
+    ${rsFilterHtml}
+    ${
+      se.roomScheduleDay === '__all__' && rsVisibleDays.length > 1
+        ? `<div class="day-cards-viewport">${rsCardsInner}</div>`
+        : rsCardsInner
+    }
+  `;
 
-  // Tab 2: Editable Student seats by day
+  // Tab 2: Editable Student seats by day (with day picker, live filter & bounded scroll container)
   const maxRows = Math.max(1, ...(se.roomOptions || []).map((r) => r.rows));
   const maxCols = Math.max(1, ...(se.roomOptions || []).map((r) => r.columns));
   const ssDays = Array.from(new Set((se.studentSeats || []).map((r) => r.date))).sort();
-  const studentSeatsHtml = ssDays
+  if (se.studentSeatsDay !== '__all__' && (!se.studentSeatsDay || !ssDays.includes(se.studentSeatsDay))) {
+    se.studentSeatsDay = ssDays[0] || '';
+  }
+  const ssCounts = {};
+  for (const d of ssDays) {
+    ssCounts[d] = (se.studentSeats || []).filter((r) => r.date === d).length;
+  }
+  const ssQuery = String(se.studentSeatsQuery || '').trim().toLowerCase();
+  const ssVisibleDays =
+    se.studentSeatsDay === '__all__' ? ssDays : se.studentSeatsDay ? [se.studentSeatsDay] : [];
+  const ssFilterHtml = renderDayFilterBar({
+    id: 'se-ss-day-select',
+    days: ssDays,
+    selectedDay: se.studentSeatsDay,
+    countsByDay: ssCounts,
+    countUnit: 'seat(s)',
+    includeAll: true,
+    searchId: 'se-ss-search',
+    searchValue: se.studentSeatsQuery || '',
+    searchPlaceholder: 'Filter roll no, name, course, or room…',
+  });
+  const ssCardsInner = ssVisibleDays
     .map((day) => {
       const dayRows = se.studentSeats.filter((r) => r.date === day);
       const { weekday } = formatDateWithWeekday(day);
@@ -686,48 +909,62 @@ function renderStep7Review() {
         ? severityBadge('soft', 'Edited')
         : '';
 
+      let visibleCount = 0;
+      const bodyHtml = dayRows
+        .map((r) => {
+          const key = `${r.date}::${r.start}::${r.course_code}::${r.roll_no}`;
+          const isEd = se.editedKeys.has(key);
+          const roomOpts = (se.roomOptions || [])
+            .map(
+              (rm) =>
+                `<option value="${esc(rm.label)}" ${rm.label === r.room_label ? 'selected' : ''}>${esc(rm.label)}</option>`
+            )
+            .join('');
+          const sec = r.section || se.courseSections?.[r.course_code] || '—';
+          const searchBlob = `${r.roll_no} ${r.name} ${r.course_code} ${sec} ${r.room_label} ${r.start}`.toLowerCase();
+          const hidden = ssQuery && !searchBlob.includes(ssQuery);
+          if (!hidden) visibleCount += 1;
+          return `
+            <tr data-seat-key="${esc(key)}" data-search-text="${esc(searchBlob)}" ${hidden ? 'hidden' : ''}>
+              <td><code>${esc(r.roll_no)}</code></td>
+              <td>${esc(r.name)}</td>
+              <td><strong>${esc(r.course_code)}</strong></td>
+              <td>${esc(sec)}</td>
+              <td>${esc(r.start)}</td>
+              <td>${esc(r.end)}</td>
+              <td><select class="select select-sm se-edit-room">${roomOpts}</select></td>
+              <td style="width:82px;"><input class="input input-sm se-edit-row" type="number" min="1" max="${maxRows}" value="${r.row}"></td>
+              <td style="width:82px;"><input class="input input-sm se-edit-col" type="number" min="1" max="${maxCols}" value="${r.column}"></td>
+              <td>${isEd ? severityBadge('soft', 'Edited') : '—'}</td>
+            </tr>
+          `;
+        })
+        .join('');
+
       return `
-        <div class="day-card">
+        <div class="day-card" data-ss-day-card="${esc(day)}">
           <div class="day-banner">
             <div class="day-title">${esc(day)} (${esc(weekday)})</div>
-            <div class="day-meta"><span>${dayRows.length} student seat(s)</span>${badge}</div>
+            <div class="day-meta"><span class="ss-day-count" data-total="${dayRows.length}">${ssQuery ? `${visibleCount} of ${dayRows.length}` : dayRows.length} student seat(s)</span>${badge}</div>
           </div>
-          <div class="table-scroll">
+          <div class="table-scroll table-scroll-bounded">
             <table class="data-table">
-              <thead><tr><th>Roll No</th><th>Name</th><th>Course</th><th>Start</th><th>End</th><th>Room</th><th>Row</th><th>Seat</th><th>Edited</th></tr></thead>
-              <tbody>
-                ${dayRows
-                  .map((r) => {
-                    const key = `${r.date}::${r.start}::${r.course_code}::${r.roll_no}`;
-                    const isEd = se.editedKeys.has(key);
-                    const roomOpts = (se.roomOptions || [])
-                      .map(
-                        (rm) =>
-                          `<option value="${esc(rm.label)}" ${rm.label === r.room_label ? 'selected' : ''}>${esc(rm.label)}</option>`
-                      )
-                      .join('');
-                    return `
-                      <tr data-seat-key="${esc(key)}">
-                        <td><code>${esc(r.roll_no)}</code></td>
-                        <td>${esc(r.name)}</td>
-                        <td><strong>${esc(r.course_code)}</strong></td>
-                        <td>${esc(r.start)}</td>
-                        <td>${esc(r.end)}</td>
-                        <td><select class="select select-sm se-edit-room">${roomOpts}</select></td>
-                        <td style="width:82px;"><input class="input input-sm se-edit-row" type="number" min="1" max="${maxRows}" value="${r.row}"></td>
-                        <td style="width:82px;"><input class="input input-sm se-edit-col" type="number" min="1" max="${maxCols}" value="${r.column}"></td>
-                        <td>${isEd ? severityBadge('soft', 'Edited') : '—'}</td>
-                      </tr>
-                    `;
-                  })
-                  .join('')}
-              </tbody>
+              <thead><tr><th>Roll No</th><th>Name</th><th>Course</th><th>Section</th><th>Start</th><th>End</th><th>Room</th><th>Row</th><th>Seat</th><th>Edited</th></tr></thead>
+              <tbody>${bodyHtml}</tbody>
             </table>
           </div>
         </div>
       `;
     })
     .join('');
+  const studentSeatsHtml = `
+    ${ssFilterHtml}
+    ${
+      se.studentSeatsDay === '__all__' && ssVisibleDays.length > 1
+        ? `<div class="day-cards-viewport">${ssCardsInner}</div>`
+        : ssCardsInner
+    }
+  `;
 
   const today = store.bootstrap.today;
   const downloadsHtml = se.verified
@@ -736,11 +973,15 @@ function renderStep7Review() {
         <h3>Download your files</h3>
         <div class="download-list">
           <div class="download-row">
-            <strong>Seating (Excel)</strong>
+            <strong>Room Schedule (Excel — by day, Section, Teacher &amp; Venue)</strong>
+            <button type="button" class="btn btn-secondary btn-sm se-dl-btn" data-fmt="room_schedule_xlsx" data-name="room_schedule_${today}.xlsx">Download .xlsx</button>
+          </div>
+          <div class="download-row">
+            <strong>Detailed Student Seating (Excel — Building, Floor &amp; Room)</strong>
             <button type="button" class="btn btn-secondary btn-sm se-dl-btn" data-fmt="xlsx" data-name="seating_${today}.xlsx">Download .xlsx</button>
           </div>
           <div class="download-row">
-            <strong>Seating Visual Report (PDF)</strong>
+            <strong>Room Seat Maps Visual Report (PDF — with Section)</strong>
             <button type="button" class="btn btn-secondary btn-sm se-dl-btn" data-fmt="pdf" data-name="seating_${today}.pdf">Download .pdf</button>
           </div>
         </div>
@@ -750,7 +991,6 @@ function renderStep7Review() {
 
   return `
     ${renderKpiCards(kpis)}
-    ${statusBanner}
     <div class="card">
       <strong>What happened</strong>
       <p class="field-hint">
@@ -761,6 +1001,7 @@ function renderStep7Review() {
         ${stats.students_seated} student(s) seated across ${stats.sessions_count} session(s) · Clashes found: 0 · Clashes fixed: 0.
       </p>
     </div>
+    ${statusBanner}
     ${roomMapHtml}
     <div class="card">
       <div class="card-header-row">
@@ -789,15 +1030,21 @@ function renderStep7Review() {
 
 async function refreshSeatingReadiness() {
   const se = store.se;
+  const coursesMeta =
+    store.handoffInputs?.courses ||
+    se.inputs?.courses ||
+    (store.tt?.courses?.length ? store.tt.courses : null);
   const res = await apiJson('/api/seating/readiness', {
     method: 'POST',
     body: JSON.stringify({
       timetable: se.timetable,
       campus: se.campus,
       people: se.people,
-      gap: se.gap,
+      courses: coursesMeta,
+      gap: Number(se.gap),
+      col_gap: Math.max(1, Number(se.colGap)),
       max_courses_per_room: se.maxCoursesPerRoom,
-      source: se.source,
+      source: se.source === 'upload' ? 'upload' : 'handoff',
       time_limit_seconds: se.timeLimit,
     }),
   });
@@ -807,6 +1054,11 @@ async function refreshSeatingReadiness() {
   se.ruleBreaks = res.rule_breaks || [];
   se.readinessBlocked = Boolean(res.blocked);
   se.recommendation = res.recommendation || null;
+  const secMap = {};
+  for (const c of res.inputs?.courses || []) {
+    secMap[c.course_code] = c.section || '';
+  }
+  se.courseSections = secMap;
   se.valid[5] = !se.readinessBlocked;
 }
 
@@ -817,12 +1069,19 @@ function attachSeatingHandlers(container) {
   initDropzones(container);
 
   container.querySelectorAll('[data-step-jump]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       if (!btn.classList.contains('step-clickable')) return;
       const target = Number(btn.getAttribute('data-step-jump'));
       if (target >= 1 && target <= 7) {
         stopPolling();
         se.step = target;
+        if ((target === 5 || target === 6) && se.timetable && se.campus && se.people) {
+          try {
+            await refreshSeatingReadiness();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
         rerender();
       }
     });
@@ -866,7 +1125,7 @@ function attachSeatingHandlers(container) {
   if (formTT) {
     formTT.querySelectorAll('input[name="se-source"]').forEach((r) => {
       r.addEventListener('change', () => {
-        document.getElementById('se-tt-upload-box').hidden = r.value === 'handoff';
+        document.getElementById('se-tt-upload-box').hidden = r.value !== 'upload';
       });
     });
 
@@ -877,6 +1136,8 @@ function attachSeatingHandlers(container) {
       if (chosenSrc === 'handoff' && store.handoffTimetable) {
         se.timetable = store.handoffTimetable;
         se.source = 'handoff';
+        se._lastHandoff = store.handoffTimetable;
+        se.inputs = null;
         se.valid[1] = true;
         if (store.handoffInputs) {
           se.campus = {
@@ -892,6 +1153,17 @@ function attachSeatingHandlers(container) {
           se.valid[3] = true;
           se.valid[4] = true;
         }
+        resetSeatingResults();
+        rerender();
+        return;
+      }
+
+      if (chosenSrc === 'sample' && store.sampleTimetable) {
+        se.timetable = store.sampleTimetable;
+        se.source = 'sample';
+        se.inputs = null;
+        se.valid[1] = true;
+        se.valid[5] = false;
         resetSeatingResults();
         rerender();
         return;
@@ -1089,9 +1361,19 @@ function attachSeatingHandlers(container) {
     formSettings.addEventListener('submit', (e) => {
       e.preventDefault();
       const gap = Number(document.getElementById('se-gap').value);
+      const colGap = Number(document.getElementById('se-col-gap').value);
       const maxC = Number(document.getElementById('se-max-courses').value);
-      const changed = gap !== se.gap || maxC !== se.maxCoursesPerRoom;
+      if (!Number.isFinite(colGap) || colGap < 1 || colGap > 5) {
+        showToast('Column gap must be at least 1 (1–5).', 'error');
+        return;
+      }
+      if (!Number.isFinite(gap) || gap < 0 || gap > 5) {
+        showToast('Empty-row gap must be between 0 and 5.', 'error');
+        return;
+      }
+      const changed = gap !== se.gap || colGap !== se.colGap || maxC !== se.maxCoursesPerRoom;
       se.gap = gap;
+      se.colGap = colGap;
       se.maxCoursesPerRoom = maxC;
       se.method = formSettings.querySelector('input[name="se-method"]:checked').value;
       se.timeLimit = Number(document.getElementById('se-time-limit').value);
@@ -1134,7 +1416,8 @@ function attachSeatingHandlers(container) {
             inputs: se.inputs,
             run_timetable: se.runTimetable,
             method: se.method,
-            gap: se.gap,
+            gap: Number(se.gap),
+            col_gap: Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
             time_limit_seconds: se.timeLimit,
             seed: se.seed,
@@ -1155,9 +1438,14 @@ function attachSeatingHandlers(container) {
 
     if (se.activeRunId && se.job && (se.job.status === 'pending' || se.job.status === 'running')) {
       stopPolling();
+      let pollErrors = 0;
+      let inFlight = false;
       store.pollTimer = setInterval(async () => {
+        if (inFlight) return;
+        inFlight = true;
         try {
           const data = await apiJson(`/api/jobs/${encodeURIComponent(se.activeRunId)}`);
+          pollErrors = 0;
           se.job = data.job;
           const panel = document.getElementById('se-job-panel');
           if (panel) panel.innerHTML = renderSeatingJobPanelHtml(se.job);
@@ -1167,18 +1455,40 @@ function attachSeatingHandlers(container) {
             if (se.job.status === 'done' && se.job.outcome === 'success') {
               await restoreSeatingRun(se.activeRunId);
               rerender();
+            } else {
+              rerender();
             }
           }
-        } catch {
-          stopPolling();
+        } catch (err) {
+          pollErrors += 1;
+          if (pollErrors >= 3) {
+            stopPolling();
+            showToast(`Status polling stopped: ${err.message}`, 'warn');
+            rerender();
+          }
+        } finally {
+          inFlight = false;
         }
-      }, 1000);
+      }, 500);
     }
   }
 
   // Step 7
   document.getElementById('se-preview-session')?.addEventListener('change', (e) => {
     se.previewSession = e.target.value;
+    rerender();
+  });
+
+  document.getElementById('se-preview-building')?.addEventListener('change', (e) => {
+    se.previewBuilding = e.target.value;
+    se.previewFloor = '';
+    se.previewRoom = '';
+    rerender();
+  });
+
+  document.getElementById('se-preview-floor')?.addEventListener('change', (e) => {
+    se.previewFloor = e.target.value;
+    se.previewRoom = '';
     rerender();
   });
 
@@ -1198,6 +1508,51 @@ function attachSeatingHandlers(container) {
     btn.addEventListener('click', () => {
       se.activeTab = btn.getAttribute('data-se-tab');
       rerender();
+    });
+  });
+
+  document.getElementById('se-rs-day-select')?.addEventListener('change', (e) => {
+    se.roomScheduleDay = e.target.value;
+    rerender();
+  });
+
+  document.getElementById('se-ss-day-select')?.addEventListener('change', (e) => {
+    se.studentSeatsDay = e.target.value;
+    rerender();
+  });
+
+  container.querySelectorAll('.day-pill[data-day-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-day-target');
+      const val = btn.getAttribute('data-day-pick');
+      if (target === 'se-rs-day-select') {
+        se.roomScheduleDay = val;
+        rerender();
+      } else if (target === 'se-ss-day-select') {
+        se.studentSeatsDay = val;
+        rerender();
+      }
+    });
+  });
+
+  document.getElementById('se-ss-search')?.addEventListener('input', (e) => {
+    se.studentSeatsQuery = e.target.value;
+    const q = String(e.target.value || '').trim().toLowerCase();
+    container.querySelectorAll('[data-ss-day-card]').forEach((card) => {
+      let shown = 0;
+      const rows = card.querySelectorAll('tr[data-search-text]');
+      rows.forEach((tr) => {
+        const match = !q || (tr.getAttribute('data-search-text') || '').includes(q);
+        tr.hidden = !match;
+        if (match) shown += 1;
+      });
+      const countEl = card.querySelector('.ss-day-count');
+      if (countEl) {
+        const total = Number(countEl.getAttribute('data-total') || rows.length);
+        countEl.textContent = q
+          ? `${shown} of ${total} student seat(s)`
+          : `${total} student seat(s)`;
+      }
     });
   });
 
@@ -1232,7 +1587,8 @@ function attachSeatingHandlers(container) {
           inputs: se.inputs,
           run_timetable: se.runTimetable,
           assignments: se.assignments,
-          gap: se.gap,
+          gap: Number(se.gap),
+          col_gap: Math.max(1, Number(se.colGap)),
           max_courses_per_room: se.maxCoursesPerRoom,
         }),
       });
@@ -1243,6 +1599,9 @@ function attachSeatingHandlers(container) {
       se.colors = evaluated.colors || {};
       se.roomSchedule = evaluated.room_schedule || [];
       se.studentSeats = evaluated.student_seats || [];
+      se.buildings = evaluated.buildings || se.buildings || [];
+      se.roomOptions = evaluated.room_options || se.roomOptions || [];
+      se.courseSections = evaluated.course_sections || se.courseSections || {};
       se.valid[7] = se.verified;
       rerender();
     } catch (err) {
@@ -1267,7 +1626,8 @@ function attachSeatingHandlers(container) {
           inputs: se.inputs,
           run_timetable: se.runTimetable,
           assignments: se.assignments,
-          gap: se.gap,
+          gap: Number(se.gap),
+          col_gap: Math.max(1, Number(se.colGap)),
           max_courses_per_room: se.maxCoursesPerRoom,
         }),
       });
@@ -1278,6 +1638,9 @@ function attachSeatingHandlers(container) {
       se.colors = evaluated.colors || {};
       se.roomSchedule = evaluated.room_schedule || [];
       se.studentSeats = evaluated.student_seats || [];
+      se.buildings = evaluated.buildings || se.buildings || [];
+      se.roomOptions = evaluated.room_options || se.roomOptions || [];
+      se.courseSections = evaluated.course_sections || se.courseSections || {};
       se.valid[7] = se.verified;
       rerender();
     } catch (err) {
@@ -1296,7 +1659,8 @@ function attachSeatingHandlers(container) {
             inputs: se.inputs,
             run_timetable: se.runTimetable,
             assignments: se.assignments,
-            gap: se.gap,
+            gap: Number(se.gap),
+            col_gap: Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
             method: se.resultMeta?.method || 'mrv_fc',
             duration_seconds: se.resultMeta?.duration_seconds || 0,
@@ -1332,7 +1696,7 @@ export function renderSeatingView(container) {
     <div class="page-header">
       <div>
         <h1>Seating Arrangement</h1>
-        <p class="page-header-subtitle">Seat every student across rooms with empty-row spacing and accessible ground-floor allocation.</p>
+        <p class="page-header-subtitle">Seat every student across rooms with empty-row and empty-column spacing and accessible ground-floor allocation.</p>
       </div>
       <button type="button" class="btn btn-outline btn-sm" id="se-start-over-btn">Start over</button>
     </div>

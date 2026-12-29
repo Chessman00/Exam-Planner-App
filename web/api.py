@@ -10,7 +10,9 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import math
 import re
+import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -69,6 +71,112 @@ class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+_SAMPLE_TIMETABLE_LOCK = threading.Lock()
+_SAMPLE_TIMETABLE_CACHE: Optional[list[dict[str, Any]]] = None
+
+
+def _get_cached_sample_timetable(inputs: ExamInputs, settings: Any) -> list[dict[str, Any]]:
+    global _SAMPLE_TIMETABLE_CACHE
+    if _SAMPLE_TIMETABLE_CACHE is not None:
+        return [dict(item) for item in _SAMPLE_TIMETABLE_CACHE]
+    with _SAMPLE_TIMETABLE_LOCK:
+        if _SAMPLE_TIMETABLE_CACHE is None:
+            from core.scheduler_backtracking import solve_mrv_fc
+
+            tt_res = solve_mrv_fc(inputs, settings, time_limit_seconds=10.0)
+            _SAMPLE_TIMETABLE_CACHE = (
+                jobs.serialize_timetable(tt_res.plan) if tt_res.plan else []
+            )
+        return [dict(item) for item in _SAMPLE_TIMETABLE_CACHE]
+
+
+def _validate_gaps(gap_raw: Any, col_gap_raw: Any) -> Optional[JSONResponse]:
+    try:
+        gap_val = int(gap_raw)
+    except (TypeError, ValueError):
+        return JSONResponse(
+            {"error": "Row gap must be an integer between 0 and 5."},
+            status_code=400,
+        )
+    if gap_val < 0 or gap_val > 5:
+        return JSONResponse(
+            {"error": "Row gap must be between 0 and 5."},
+            status_code=400,
+        )
+    try:
+        col_gap_val = int(col_gap_raw)
+    except (TypeError, ValueError):
+        return JSONResponse(
+            {"error": "Column gap must be at least 1 (1–5)."},
+            status_code=400,
+        )
+    if col_gap_val < 1 or col_gap_val > 5:
+        return JSONResponse(
+            {"error": "Column gap must be at least 1 (1–5)."},
+            status_code=400,
+        )
+    return None
+
+
+def _validate_preferences(alpha_raw: Any, beta_raw: Any) -> Optional[JSONResponse]:
+    """Validate timetable scheduling preferences: alpha in 0..5 (whole), beta in 0..3 (step 0.5)."""
+    try:
+        alpha_val = float(alpha_raw)
+    except (TypeError, ValueError):
+        return JSONResponse(
+            {"error": "Keep the exam week short must be a whole level between 0 and 5."},
+            status_code=400,
+        )
+    if (
+        not math.isfinite(alpha_val)
+        or alpha_val < 0.0
+        or alpha_val > 5.0
+        or abs(alpha_val - round(alpha_val)) > 1e-9
+    ):
+        return JSONResponse(
+            {"error": "Keep the exam week short must be a whole level between 0 and 5."},
+            status_code=400,
+        )
+
+    try:
+        beta_val = float(beta_raw)
+    except (TypeError, ValueError):
+        return JSONResponse(
+            {"error": "Rest days between exams must be between 0 and 3 days in 0.5-day increments."},
+            status_code=400,
+        )
+    if (
+        not math.isfinite(beta_val)
+        or beta_val < 0.0
+        or beta_val > 3.0
+        or abs(beta_val * 2.0 - round(beta_val * 2.0)) > 1e-9
+    ):
+        return JSONResponse(
+            {"error": "Rest days between exams must be between 0 and 3 days in 0.5-day increments."},
+            status_code=400,
+        )
+    return None
+
+
+def _parse_web_settings(
+    raw_settings: dict[str, Any],
+) -> tuple[Optional[Any], Optional[JSONResponse]]:
+    err = _validate_gaps(raw_settings.get("gap", 0), raw_settings.get("col_gap", 1))
+    if err is not None:
+        return None, err
+    pref_err = _validate_preferences(
+        raw_settings.get("alpha", 1.0), raw_settings.get("beta", 1.0)
+    )
+    if pref_err is not None:
+        return None, pref_err
+    normalized = dict(raw_settings)
+    normalized.setdefault("gap", 0)
+    normalized.setdefault("col_gap", 1)
+    normalized["alpha"] = float(int(round(float(normalized.get("alpha", 1.0)))))
+    normalized["beta"] = round(float(normalized.get("beta", 1.0)) * 2.0) / 2.0
+    return jobs.deserialize_settings(normalized), None
+
+
 def _natural_roll_key(roll_no: str) -> list[Any]:
     parts = re.split(r"(\d+)", str(roll_no).strip())
     return [int(p) if p.isdigit() else p.casefold() for p in parts]
@@ -93,10 +201,19 @@ def _payload_to_df(data: dict[str, Any]) -> pd.DataFrame:
 
 def _courses_to_df(courses_data: list[dict[str, Any]]) -> pd.DataFrame:
     rows = [
-        [str(c.get("course_code", "")).strip(), str(c.get("duration_minutes", "")).strip()]
+        [
+            str(c.get("course_code", "")).strip(),
+            str(c.get("duration_minutes", "")).strip(),
+            str(c.get("section", "") or "").strip(),
+            str(c.get("teacher_name", "") or "").strip(),
+        ]
         for c in courses_data
     ]
-    return pd.DataFrame(rows, columns=["course_code", "duration_minutes"], dtype=str)
+    return pd.DataFrame(
+        rows,
+        columns=["course_code", "duration_minutes", "section", "teacher_name"],
+        dtype=str,
+    )
 
 
 def _inputs_to_dataframes(inputs: ExamInputs) -> dict[str, Any]:
@@ -173,13 +290,27 @@ def _number_sessions(entries: list[Any], attendance: dict[str, list[str]]) -> li
 
 
 def _build_seating_inputs(
-    timetable: list[Any], campus: dict[str, Any], people: dict[str, Any]
+    timetable: list[Any],
+    campus: dict[str, Any],
+    people: dict[str, Any],
+    courses_meta: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[ExamInputs, list[Any]]:
+    meta_by_code: dict[str, tuple[str, str]] = {}
+    for item in courses_meta or []:
+        if isinstance(item, dict) and item.get("course_code"):
+            code = str(item["course_code"]).strip().upper()
+            meta_by_code[code] = (
+                str(item.get("section", "") or "").strip(),
+                str(item.get("teacher_name", "") or "").strip(),
+            )
     courses = []
     for entry in timetable:
         start_min = entry.start.hour * 60 + entry.start.minute
         end_min = entry.end.hour * 60 + entry.end.minute
-        courses.append(Course(entry.course_code, max(1, end_min - start_min)))
+        m_sec, m_teacher = meta_by_code.get(str(entry.course_code).upper(), ("", ""))
+        sec = str(getattr(entry, "section", "") or "").strip() or m_sec
+        teacher = str(getattr(entry, "teacher_name", "") or "").strip() or m_teacher
+        courses.append(Course(entry.course_code, max(1, end_min - start_min), sec, teacher))
     codes = [c.course_code for c in courses]
     attendance = {code: people["attendance"].get(code, []) for code in codes}
     inputs = ExamInputs(
@@ -246,6 +377,7 @@ def _evaluate_timetable_state(
     settings: Any,
     timetable: list[Any],
     skipped: list[str],
+    allocations: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     clashes = jobs.find_timetable_clashes(inputs, settings, timetable, skipped)
     violations = (
@@ -269,6 +401,39 @@ def _evaluate_timetable_state(
         | {int(e.session_index) + 1 for e in timetable if int(e.session_index) >= 0}
     )
 
+    course_meta = {
+        str(c.course_code): (
+            str(getattr(c, "section", "") or "").strip(),
+            str(getattr(c, "teacher_name", "") or "").strip(),
+        )
+        for c in inputs.courses
+    }
+    course_sections = {code: sec for code, (sec, _t) in course_meta.items()}
+
+    if verified:
+        alloc = (
+            allocations
+            if isinstance(allocations, dict) and "by_course" in allocations
+            else jobs.compute_timetable_room_allocations(inputs, settings, timetable)
+        )
+    else:
+        alloc = {"by_course": {}, "room_blocks": [], "rooms_used": 0, "verified": False}
+
+    by_course_alloc = alloc.get("by_course") or {}
+    serialized_tt = []
+    for item in jobs.serialize_timetable(timetable):
+        code = item["course_code"]
+        c_sec, c_teacher = course_meta.get(code, ("", ""))
+        item["section"] = c_sec or item.get("section", "")
+        item["teacher_name"] = c_teacher or item.get("teacher_name", "")
+        a_info = by_course_alloc.get(code) or {}
+        item["building_display"] = str(a_info.get("building_display") or "")
+        item["floor_display"] = str(a_info.get("floor_display") or "")
+        item["room_display"] = str(a_info.get("room_display") or "")
+        item["venue_short"] = str(a_info.get("venue_short") or "")
+        item["rooms"] = list(a_info.get("rooms") or [])
+        serialized_tt.append(item)
+
     serialized_clashes = []
     for item in clashes:
         slots_out = []
@@ -291,7 +456,7 @@ def _evaluate_timetable_state(
         )
 
     return {
-        "timetable": jobs.serialize_timetable(timetable),
+        "timetable": serialized_tt,
         "skipped": list(skipped),
         "clashes": serialized_clashes,
         "violations": violations,
@@ -300,29 +465,89 @@ def _evaluate_timetable_state(
         "day_slots": day_slots,
         "date_options": date_options,
         "session_options": session_options,
+        "room_allocations": list(alloc.get("room_blocks") or []),
+        "allocations_by_course": by_course_alloc,
+        "rooms_used": int(alloc.get("rooms_used") or 0),
+        "course_sections": course_sections,
     }
 
 
-def _room_schedule_rows(timetable: list[Any], assignments: list[Any]) -> list[dict[str, Any]]:
+def _room_schedule_rows(
+    timetable: list[Any],
+    assignments: list[Any],
+    inputs: Optional[ExamInputs] = None,
+) -> list[dict[str, Any]]:
     end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in timetable}
+    end_by_day_course = {(e.date, e.course_code): format_time(e.end) for e in timetable}
+    building_names = (
+        {str(b.building_id): str(b.name).strip() for b in inputs.buildings}
+        if inputs is not None
+        else {}
+    )
+    room_floors = (
+        {(str(r.building_id), str(r.room_id)): int(r.floor) for r in inputs.rooms}
+        if inputs is not None
+        else {}
+    )
+    course_meta: dict[str, tuple[str, str]] = {}
+    for e in timetable:
+        sec = str(getattr(e, "section", "") or "").strip()
+        teacher = str(getattr(e, "teacher_name", "") or "").strip()
+        if sec or teacher or e.course_code not in course_meta:
+            course_meta[str(e.course_code)] = (sec, teacher)
+    if inputs is not None:
+        for c in inputs.courses:
+            prev_sec, prev_teacher = course_meta.get(str(c.course_code), ("", ""))
+            course_meta[str(c.course_code)] = (
+                str(getattr(c, "section", "") or "").strip() or prev_sec,
+                str(getattr(c, "teacher_name", "") or "").strip() or prev_teacher,
+            )
+
     grouped: dict[tuple[Any, str, str, str, str], list[Any]] = {}
     for seat in assignments:
         key = (seat.date, format_time(seat.start), seat.building_id, seat.room_id, seat.course_code)
         grouped.setdefault(key, []).append(seat)
 
+    def _nat(val: Any) -> list[tuple[int, Any]]:
+        parts = re.split(r"(\d+)", str(val).strip())
+        return [(0, int(p)) if p.isdigit() else (1, p.casefold()) for p in parts]
+
     rows = []
-    for (day, start_s, b_id, r_id, course), seats in sorted(grouped.items()):
+    sorted_items = sorted(
+        grouped.items(),
+        key=lambda item: (
+            item[0][0],
+            item[0][1],
+            _nat(item[0][2]),
+            room_floors.get((str(item[0][2]), str(item[0][3])), 0),
+            _nat(item[0][3]),
+            _nat(item[0][4]),
+        ),
+    )
+    for (day, start_s, b_id, r_id, course), seats in sorted_items:
         rows_used = ", ".join(str(r) for r in sorted({s.row for s in seats}))
-        end_s = end_by_exam.get((day, seats[0].start, course), start_s)
+        end_s = end_by_exam.get(
+            (day, seats[0].start, course),
+            end_by_day_course.get((day, course), start_s),
+        )
+        b_name = building_names.get(str(b_id), "")
+        b_display = f"{b_id} — {b_name}" if b_name else str(b_id)
+        fl = room_floors.get((str(b_id), str(r_id)))
+        sec, teacher = course_meta.get(str(course), ("", ""))
         rows.append(
             {
                 "date": day.isoformat(),
                 "start": start_s,
                 "end": end_s,
                 "building_id": b_id,
+                "building_name": b_name,
+                "building_display": b_display,
+                "floor": int(fl) if fl is not None else 0,
                 "room_id": r_id,
                 "room_label": f"{b_id}-{r_id}",
                 "course_code": course,
+                "section": sec,
+                "teacher_name": teacher,
                 "students_seated": len(seats),
                 "rows_used": rows_used,
             }
@@ -336,6 +561,7 @@ def _evaluate_seating_state(
     assignments: list[Any],
     gap: int,
     max_courses_per_room: int,
+    col_gap: int = 0,
 ) -> dict[str, Any]:
     violations = jobs.verify_seating_assignments(
         inputs,
@@ -343,6 +569,7 @@ def _evaluate_seating_state(
         assignments,
         gap=int(gap),
         max_courses_per_room=int(max_courses_per_room),
+        col_gap=int(col_gap),
     )
     verified = not violations
     sessions_count = len({(e.date, e.start) for e in timetable})
@@ -360,14 +587,28 @@ def _evaluate_seating_state(
         key=lambda s: (_natural_roll_key(s.roll_no), s.date, s.start, s.course_code),
     )
     end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in timetable}
+    end_by_day_course = {(e.date, e.course_code): format_time(e.end) for e in timetable}
+    course_sections = {
+        str(c.course_code): str(getattr(c, "section", "") or "").strip()
+        for c in inputs.courses
+    }
+    course_teachers = {
+        str(c.course_code): str(getattr(c, "teacher_name", "") or "").strip()
+        for c in inputs.courses
+    }
     student_rows = [
         {
             "roll_no": str(s.roll_no),
             "name": str(s.name),
             "course_code": str(s.course_code),
+            "section": course_sections.get(str(s.course_code), ""),
+            "teacher_name": course_teachers.get(str(s.course_code), ""),
             "date": s.date.isoformat(),
             "start": format_time(s.start),
-            "end": end_by_exam.get((s.date, s.start, s.course_code), format_time(s.start)),
+            "end": end_by_exam.get(
+                (s.date, s.start, s.course_code),
+                end_by_day_course.get((s.date, s.course_code), format_time(s.start)),
+            ),
             "building_id": str(s.building_id),
             "room_id": str(s.room_id),
             "room_label": f"{s.building_id}-{s.room_id}",
@@ -377,10 +618,23 @@ def _evaluate_seating_state(
         for s in sorted_assignments
     ]
 
+    building_names = {
+        b.building_id: (b.name or b.building_id) for b in inputs.buildings
+    }
+    buildings_summary = [
+        {
+            "building_id": b.building_id,
+            "name": b.name,
+            "floors": int(b.floors),
+        }
+        for b in sorted(inputs.buildings, key=lambda bld: bld.building_id.casefold())
+    ]
+
     room_options = [
         {
             "label": f"{r.building_id}-{r.room_id}",
             "building_id": r.building_id,
+            "building_name": building_names.get(r.building_id, r.building_id),
             "room_id": r.room_id,
             "floor": int(r.floor),
             "rows": int(r.rows),
@@ -403,11 +657,13 @@ def _evaluate_seating_state(
             "students_seated": students_seated,
         },
         "colors": colors,
-        "room_schedule": _room_schedule_rows(timetable, sorted_assignments),
+        "room_schedule": _room_schedule_rows(timetable, sorted_assignments, inputs=inputs),
         "student_seats": student_rows,
         "assignments": jobs.serialize_seating(sorted_assignments),
+        "buildings": buildings_summary,
         "room_options": room_options,
         "blocked": [dict(vars(b)) for b in inputs.blocked],
+        "course_sections": course_sections,
     }
 
 
@@ -507,8 +763,10 @@ def create_app(
         return JSONResponse(jobs.get_system_status(services=svc))
 
     async def api_sample(_request: Request) -> JSONResponse:
-        inputs, settings = jobs.load_sample_data()
+        inputs, raw_settings = jobs.load_sample_data()
+        settings = dataclasses.replace(raw_settings, gap=0, col_gap=1)
         readiness = jobs.check_timetable_readiness(inputs, settings, services=svc)
+        sample_timetable = _get_cached_sample_timetable(inputs, settings)
         longest = jobs.longest_duration(inputs.courses)
         times = jobs.session_times(
             settings.day_start, settings.day_end, longest, int(settings.wait_minutes)
@@ -521,6 +779,7 @@ def create_app(
                 "inputs": jobs.serialize_inputs(inputs),
                 "settings": jobs.serialize_settings(settings),
                 "readiness": readiness,
+                "sample_timetable": sample_timetable,
                 "session_preview": {
                     "longest": int(longest),
                     "wait_minutes": int(settings.wait_minutes),
@@ -774,7 +1033,9 @@ def create_app(
     async def api_tt_readiness(request: Request) -> JSONResponse:
         body = await request.json()
         inputs = jobs.deserialize_inputs(body["inputs"])
-        settings = jobs.deserialize_settings(body["settings"])
+        settings, err = _parse_web_settings(body["settings"])
+        if err is not None:
+            return err
         items = jobs.check_timetable_readiness(inputs, settings, services=svc)
         time_limit = float(body.get("time_limit_seconds", 60.0))
         rec_code, rec_reason = jobs.recommend_timetable_method(inputs, settings, time_limit)
@@ -802,7 +1063,9 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=413)
 
         inputs = jobs.deserialize_inputs(json.loads(str(form["inputs_json"])))
-        settings = jobs.deserialize_settings(json.loads(str(form["settings_json"])))
+        settings, err = _parse_web_settings(json.loads(str(form["settings_json"])))
+        if err is not None:
+            return err
         codes = [c.course_code for c in inputs.courses]
         entries, errors = jobs.validate_timetable_upload(
             _NamedBytesIO(raw, upload.filename), upload.filename, codes
@@ -829,7 +1092,9 @@ def create_app(
     async def api_tt_submit(request: Request) -> JSONResponse:
         body = await request.json()
         inputs = jobs.deserialize_inputs(body["inputs"])
-        settings = jobs.deserialize_settings(body["settings"])
+        settings, err = _parse_web_settings(body["settings"])
+        if err is not None:
+            return err
         method = str(body.get("method", "auto"))
         time_limit = float(body.get("time_limit_seconds", 60.0))
         seed = int(body.get("seed", 42))
@@ -847,7 +1112,9 @@ def create_app(
     async def api_tt_evaluate(request: Request) -> JSONResponse:
         body = await request.json()
         inputs = jobs.deserialize_inputs(body["inputs"])
-        settings = jobs.deserialize_settings(body["settings"])
+        settings, err = _parse_web_settings(body["settings"])
+        if err is not None:
+            return err
         timetable = jobs.deserialize_timetable(body["timetable"])
         skipped = [str(c) for c in body.get("skipped", [])]
         return JSONResponse(_evaluate_timetable_state(inputs, settings, timetable, skipped))
@@ -855,7 +1122,9 @@ def create_app(
     async def api_tt_move(request: Request) -> JSONResponse:
         body = await request.json()
         inputs = jobs.deserialize_inputs(body["inputs"])
-        settings = jobs.deserialize_settings(body["settings"])
+        settings, err = _parse_web_settings(body["settings"])
+        if err is not None:
+            return err
         timetable = jobs.deserialize_timetable(body["timetable"])
         skipped = [str(c) for c in body.get("skipped", [])]
         course_code = str(body["course_code"])
@@ -880,7 +1149,9 @@ def create_app(
         fmt = request.path_params["fmt"]
         body = await request.json()
         inputs = jobs.deserialize_inputs(body["inputs"])
-        settings = jobs.deserialize_settings(body["settings"])
+        settings, err = _parse_web_settings(body["settings"])
+        if err is not None:
+            return err
         timetable = jobs.deserialize_timetable(body["timetable"])
         skipped = [str(c) for c in body.get("skipped", [])]
         method = str(body.get("method", "mrv_fc"))
@@ -897,12 +1168,15 @@ def create_app(
             )
 
         run_date = _today_in_tz(cfg)
+        allocations = jobs.compute_timetable_room_allocations(inputs, settings, timetable)
         if fmt == "schedule_xlsx":
-            data = jobs.export_timetable_schedule_xlsx(timetable, skipped)
+            data = jobs.export_timetable_schedule_xlsx(
+                timetable, skipped, inputs=inputs, allocations=allocations
+            )
             fname = f"timetable_schedule_{run_date}.xlsx"
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         elif fmt == "xlsx":
-            data = jobs.export_timetable_xlsx(timetable, skipped)
+            data = jobs.export_timetable_xlsx(timetable, skipped, inputs=inputs)
             fname = f"timetable_{run_date}.xlsx"
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         elif fmt == "pdf":
@@ -911,6 +1185,8 @@ def create_app(
                 skipped,
                 method=jobs.human_method_name(method),
                 duration_seconds=duration_seconds,
+                inputs=inputs,
+                allocations=allocations,
             )
             fname = f"timetable_{run_date}.pdf"
             mime = "application/pdf"
@@ -1173,17 +1449,23 @@ def create_app(
 
     async def api_se_readiness(request: Request) -> JSONResponse:
         body = await request.json()
+        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        if gap_err is not None:
+            return gap_err
         timetable = jobs.deserialize_timetable(body["timetable"])
         campus = _deserialize_campus(body["campus"])
         people = _deserialize_people(body["people"])
-        gap = int(body.get("gap", 1))
+        gap = int(body.get("gap", 0))
+        col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
         source = str(body.get("source", "upload"))
         time_limit = float(body.get("time_limit_seconds", 60.0))
 
-        inputs, run_tt = _build_seating_inputs(timetable, campus, people)
+        inputs, run_tt = _build_seating_inputs(
+            timetable, campus, people, courses_meta=body.get("courses")
+        )
         items = jobs.check_seating_readiness(
-            inputs, run_tt, gap=gap, max_courses_per_room=max_c
+            inputs, run_tt, gap=gap, max_courses_per_room=max_c, col_gap=col_gap
         )
         rule_breaks: list[dict[str, Any]] = []
         if source == "upload":
@@ -1194,6 +1476,7 @@ def create_app(
             run_tt,
             gap=gap,
             max_courses_per_room=max_c,
+            col_gap=col_gap,
             time_limit_seconds=time_limit,
         )
         return JSONResponse(
@@ -1213,10 +1496,14 @@ def create_app(
 
     async def api_se_submit(request: Request) -> JSONResponse:
         body = await request.json()
+        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        if gap_err is not None:
+            return gap_err
         inputs = jobs.deserialize_inputs(body["inputs"])
         run_timetable = jobs.deserialize_timetable(body["run_timetable"])
         method = str(body.get("method", "auto"))
-        gap = int(body.get("gap", 1))
+        gap = int(body.get("gap", 0))
+        col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
         time_limit = float(body.get("time_limit_seconds", 60.0))
         seed = int(body.get("seed", 42))
@@ -1227,6 +1514,7 @@ def create_app(
             method=method,
             gap=gap,
             max_courses_per_room=max_c,
+            col_gap=col_gap,
             time_limit_seconds=time_limit,
             seed=seed,
             services=svc,
@@ -1236,22 +1524,32 @@ def create_app(
 
     async def api_se_evaluate(request: Request) -> JSONResponse:
         body = await request.json()
+        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        if gap_err is not None:
+            return gap_err
         inputs = jobs.deserialize_inputs(body["inputs"])
         run_timetable = jobs.deserialize_timetable(body["run_timetable"])
         assignments = jobs.deserialize_seating(body["assignments"])
-        gap = int(body.get("gap", 1))
+        gap = int(body.get("gap", 0))
+        col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
         return JSONResponse(
-            _evaluate_seating_state(inputs, run_timetable, assignments, gap, max_c)
+            _evaluate_seating_state(
+                inputs, run_timetable, assignments, gap, max_c, col_gap=col_gap
+            )
         )
 
     async def api_se_export(request: Request) -> Response:
         fmt = request.path_params["fmt"]
         body = await request.json()
+        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        if gap_err is not None:
+            return gap_err
         inputs = jobs.deserialize_inputs(body["inputs"])
         run_timetable = jobs.deserialize_timetable(body["run_timetable"])
         assignments = jobs.deserialize_seating(body["assignments"])
-        gap = int(body.get("gap", 1))
+        gap = int(body.get("gap", 0))
+        col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
         method = str(body.get("method", "mrv_fc"))
         duration_seconds = float(body.get("duration_seconds", 0.0))
@@ -1262,6 +1560,7 @@ def create_app(
             assignments,
             gap=gap,
             max_courses_per_room=max_c,
+            col_gap=col_gap,
         )
         if violations:
             return JSONResponse(
@@ -1270,8 +1569,12 @@ def create_app(
             )
 
         run_date = _today_in_tz(cfg)
-        if fmt == "xlsx":
-            data = jobs.export_seating_xlsx(run_timetable, assignments)
+        if fmt == "room_schedule_xlsx":
+            data = jobs.export_seating_room_schedule_xlsx(run_timetable, assignments, inputs)
+            fname = f"room_schedule_{run_date}.xlsx"
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif fmt == "xlsx":
+            data = jobs.export_seating_detailed_xlsx(run_timetable, assignments, inputs)
             fname = f"seating_{run_date}.xlsx"
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         elif fmt == "pdf":
@@ -1329,7 +1632,9 @@ def create_app(
             if job["tool"] == "timetable":
                 settings = jobs.deserialize_settings(payload["settings"])
                 entries = jobs.deserialize_timetable(snap["plan"])
-                out["evaluated"] = _evaluate_timetable_state(inputs, settings, entries, [])
+                out["evaluated"] = _evaluate_timetable_state(
+                    inputs, settings, entries, [], allocations=snap.get("allocations")
+                )
             else:
                 run_tt = (
                     jobs.deserialize_timetable(snap["timetable"])
@@ -1338,8 +1643,11 @@ def create_app(
                 )
                 seats = jobs.deserialize_seating(snap["plan"])
                 gap = int(payload.get("gap", 1))
+                col_gap = int(payload.get("col_gap", 1))
                 max_c = int(payload.get("max_courses_per_room", 2))
-                out["evaluated"] = _evaluate_seating_state(inputs, run_tt, seats, gap, max_c)
+                out["evaluated"] = _evaluate_seating_state(
+                    inputs, run_tt, seats, gap, max_c, col_gap=col_gap
+                )
         return JSONResponse(out)
 
     async def api_list_runs(request: Request) -> JSONResponse:

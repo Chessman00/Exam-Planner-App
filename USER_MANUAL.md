@@ -28,16 +28,16 @@ seating.xlsx contains three kinds of sheet in order: (1) 'Room schedule' — one
    Exams can only be placed on your chosen dates. Past dates are allowed with a warning relative to the configured timezone.
 2. **Daily start, end and waiting period** — Set when exams start and end each day, plus the break between sessions.
    The longest exam sets the session length, and the waiting period (0–120 minutes) leaves time between sessions for room changeover. Optional scheduling preferences are available under Advanced.
-3. **Courses and durations** — List every course code and its exam duration in minutes.
-   Edit the table or upload courses.csv. The longest course duration determines how many sessions fit inside each day.
+3. **Courses and durations** — List every course code, optional section and teacher, and its exam duration in minutes.
+   Edit the table or upload courses.csv. Each course_code stays unique per row. The longest course duration determines how many sessions fit inside each day.
 4. **Students, attendance and campus** — Upload students, attendance files, buildings, rooms, and optional blocked seats.
    Formatting issues are shown in a Formatting fixes card and never applied until you click Apply fixes.
 5. **Settings and readiness check** — Configure seating gap and room sharing, then review capacity and clash checks.
    Capacity shortfalls appear as informational warnings; only invalid input stops you from proceeding to Generate.
 6. **Generate** — Click Generate and let the planner automatically choose the best method for your schedule.
    You can also upload your own timetable to check for clashes, or open Advanced options to adjust the solver or time limit.
-7. **Review, fix clashes and download** — Inspect the calendar grid and day-broken editable table, fix any clashes, and download verified files.
-   Only verified timetables offer timetable_YYYY-MM-DD.xlsx, timetable_YYYY-MM-DD.csv, and timetable_YYYY-MM-DD.pdf downloads plus Send to Seating.
+7. **Review, fix clashes and download** — Inspect the calendar grid with venue badges, Exam schedule and Room allocation tabs, fix any clashes, and download verified files.
+   Only verified timetables unlock Timetable Schedule Excel (with Section, Teacher, Building, Floor, Room(s)), Timetable Visual PDF (with Section and venue), and Send to Seating.
 
 ## Seating Arrangement — 7 steps
 

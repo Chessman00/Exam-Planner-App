@@ -60,6 +60,8 @@ class Course:
 
     course_code: str
     duration_minutes: int
+    section: str = ""
+    teacher_name: str = ""
 
 
 @dataclass
@@ -98,6 +100,7 @@ class TimetableSettings:
     beta: float = 1.0
     gap: int = 1
     max_courses_per_room: int = 2
+    col_gap: int = 0
 
 
 @dataclass
@@ -121,6 +124,8 @@ class TimetableEntry:
     end: time
     student_count: int
     pinned: bool = False
+    section: str = ""
+    teacher_name: str = ""
 
 
 @dataclass
@@ -181,6 +186,7 @@ def to_raw_inputs(
             "beta": float(settings.beta),
             "gap": int(settings.gap),
             "max_courses_per_room": int(settings.max_courses_per_room),
+            "col_gap": int(settings.col_gap),
         }
     return raw
 

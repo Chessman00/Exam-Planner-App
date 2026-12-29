@@ -355,6 +355,57 @@ def test_s5_block_not_skipping_blocked_seat_is_a_violation(raw_seating_inputs):
     assert "S5" in rules_of(verify_seating(raw, timetable, seats_of((1, 1), (1, 4))))
 
 
+def test_s4_col_gap_rejects_adjacent_columns(raw_seating_inputs):
+    """Adjacent columns (1, 1) and (1, 2) must FAIL verification when col_gap=1."""
+    raw = copy.deepcopy(raw_seating_inputs)
+    raw["blocked"] = []
+    timetable = [{"course_code": "C5", "date": "2026-01-12", "start": "09:00", "end": "10:00"}]
+    violations = verify_seating(raw, timetable, seats_of((1, 1), (1, 2)), gap=0, col_gap=1)
+    assert "S4" in rules_of(violations)
+    assert any(v.get("check_id") == "V6" and v["rule"] == "S4" for v in violations)
+    # Separating by 1 empty column ((1, 1) and (1, 3)) passes cleanly
+    assert verify_seating(raw, timetable, seats_of((1, 1), (1, 3)), gap=0, col_gap=1) == []
+
+
+def test_t5_capacity_respects_col_gap(timetable_dicts):
+    """VT4/T5 timetable capacity check accounts for col_gap independently."""
+    # Conftest campus rooms: R101 (3x4, (1,4) blocked), R201 (5x3), R001 (3x3).
+    # With gap=1, col_gap=1:
+    #   R101 allowed cols [1, 3] -> rows [1, 3] = 4 seats
+    #   R201 allowed cols [1, 3] -> rows [1, 3, 5] = 6 seats
+    #   R001 allowed cols [1, 3] -> rows [1, 3] = 4 seats
+    #   Total = 14 seats per session.
+    inputs_ok = extra_students_inputs(9, False)       # C1 has 5 + 9 = 14 students
+    settings = build_settings()
+    settings.col_gap = 1
+    assert verify_timetable(to_raw_inputs(inputs_ok, settings), timetable_dicts) == []
+
+    inputs_over = extra_students_inputs(10, False)    # C1 has 5 + 10 = 15 > 14 students
+    assert "T5" in rules_of(verify_timetable(to_raw_inputs(inputs_over, settings), timetable_dicts))
+
+
+def test_s4_gap_zero_allows_skipping_only_fully_blocked_row(raw_seating_inputs):
+    """Under gap=0, jumping from Row 1 to Row 3 passes iff Row 2 is fully blocked."""
+    raw = copy.deepcopy(raw_seating_inputs)
+    timetable = [{"course_code": "C5", "date": "2026-01-12", "start": "09:00", "end": "10:00"}]
+    seats = seats_of((1, 1), (3, 1))
+
+    # Row 2 unblocked -> S4 violation must fire
+    raw["blocked"] = []
+    assert "S4" in rules_of(verify_seating(raw, timetable, seats, gap=0))
+
+    # Row 2 completely blocked (all 4 columns of R101) -> no S4 violation.
+    # Also block (1,2..4) so the 2-student fixture fills Row 1 before Row 3 (S5).
+    raw["blocked"] = [
+        {"building_id": "B1", "room_id": "R101", "row": 2, "column": col}
+        for col in range(1, 5)
+    ] + [
+        {"building_id": "B1", "room_id": "R101", "row": 1, "column": col}
+        for col in range(2, 5)
+    ]
+    assert verify_seating(raw, timetable, seats, gap=0) == []
+
+
 # ---------------------------------------------------------------------------
 # Independence (hard rule 2): only core/theme.py may import streamlit
 # ---------------------------------------------------------------------------

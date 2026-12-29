@@ -97,8 +97,8 @@ TIMETABLE_STEPS = [
     {
         "title": "Courses and durations",
         "short": "Courses",
-        "explain": "List every course code and its exam duration in minutes.",
-        "meaning": "Edit the table or upload courses.csv. The longest course duration determines how many sessions fit inside each day.",
+        "explain": "List every course code, optional section and teacher, and its exam duration in minutes.",
+        "meaning": "Edit the table or upload courses.csv. Each course_code stays unique per row. The longest course duration determines how many sessions fit inside each day.",
     },
     {
         "title": "Students, attendance and campus",
@@ -121,8 +121,8 @@ TIMETABLE_STEPS = [
     {
         "title": "Review, fix clashes and download",
         "short": "Review",
-        "explain": "Inspect the calendar grid and day-broken editable table, fix any clashes, and download verified files.",
-        "meaning": "Only verified timetables offer timetable_YYYY-MM-DD.xlsx, timetable_YYYY-MM-DD.csv, and timetable_YYYY-MM-DD.pdf downloads plus Send to Seating.",
+        "explain": "Inspect the calendar grid with venue badges, Exam schedule and Room allocation tabs, fix any clashes, and download verified files.",
+        "meaning": "Only verified timetables unlock Timetable Schedule Excel (with Section, Teacher, Building, Floor, Room(s)), Timetable Visual PDF (with Section and venue), and Send to Seating.",
     },
 ]
 
@@ -183,14 +183,14 @@ HELP = {
     "day_end": ("Time by which every exam must finish.", "Example: 17:00"),
     "wait": ("Break in minutes between consecutive sessions (0–120).", "Example: 15"),
     "alpha": (
-        "Higher numbers try harder to finish all exams in fewer days. Set to 0 if exam week length does not matter.",
-        "Default: 1.0 (higher = fewer exam days)",
+        "Higher levels try harder to finish all exams in fewer days (0–5 whole levels). Set to 0 if exam week length does not matter.",
+        "Range: 0 to 5 levels · Default: 1 (higher = fewer exam days)",
     ),
     "beta": (
-        "Higher numbers try harder to avoid giving a student two exams on the same day or on back-to-back days.",
-        "Default: 1.0 (higher = fewer back-to-back exams)",
+        "Controls rest days between a student's exams (0–3 days in 0.5-day increments). Higher values spread exams further apart.",
+        "Range: 0 to 3 days (step 0.5) · Default: 1.0",
     ),
-    "courses_table": ("One row per course with duration in minutes (1–600).", "Example: CS101, 120"),
+    "courses_table": ("One unique course_code per row with optional section, teacher_name, and duration (1–600 min).", "Example: C001, BSCS-A, Dr. Nadia Khan, 120"),
     "courses_file": ("Optional courses.csv upload replacing the table.", "Example: courses.csv"),
     "students_file": ("students.csv: roll_no, name, requires_accessible_ground_floor.", "Example: A01, Asha Rao, false"),
     "attendance_files": ("One CSV per course named attendance_<course_code>.csv.", "Example: attendance_CS101.csv"),

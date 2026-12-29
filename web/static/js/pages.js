@@ -233,7 +233,7 @@ export async function renderHistoryView(container) {
         .join('');
 
       outlet.innerHTML = `
-        <div class="table-scroll">
+        <div class="table-scroll table-scroll-bounded table-scroll-bounded-tall">
           <table class="data-table">
             <thead>
               <tr>

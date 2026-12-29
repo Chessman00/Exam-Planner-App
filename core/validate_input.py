@@ -40,6 +40,7 @@ BUILDING_COLUMNS = ["building_id", "name", "floors", "medical_assistance", "ramp
 ROOM_COLUMNS = ["building_id", "room_id", "floor", "rows", "columns"]
 BLOCKED_COLUMNS = ["building_id", "room_id", "row", "column"]
 COURSE_COLUMNS = ["course_code", "duration_minutes"]
+COURSE_TEMPLATE_COLUMNS = ["course_code", "duration_minutes", "section", "teacher_name"]
 STUDENT_COLUMNS = ["roll_no", "name", "requires_accessible_ground_floor"]
 ATTENDANCE_COLUMNS = ["roll_no"]
 TIMETABLE_COLUMNS = ["course_code", "date", "start_time"]
@@ -491,7 +492,14 @@ def validate_courses_table(
             errors,
             maximum=MAX_DURATION_MINUTES,
         )
-        courses.append(Course(code, minutes or 0))
+        section = str(record["section"]).strip() if "section" in table.columns else ""
+        if "teacher_name" in table.columns:
+            teacher_name = str(record["teacher_name"]).strip()
+        elif "teacher" in table.columns:
+            teacher_name = str(record["teacher"]).strip()
+        else:
+            teacher_name = ""
+        courses.append(Course(code, minutes or 0, section, teacher_name))
     if table.empty:
         errors.append(
             make_error(
@@ -1175,6 +1183,17 @@ def _read_timetable_upload_csv(
                     end_val = parse_time(str(record["end"]).strip())
                 except ValueError:
                     pass
+            sec_val = str(record.get("section", "")).strip()
+            if sec_val in ("—", "-"):
+                sec_val = ""
+            teacher_raw = (
+                record.get("teacher_name", "")
+                if "teacher_name" in record
+                else record.get("teacher", "")
+            )
+            teacher_val = str(teacher_raw).strip()
+            if teacher_val in ("—", "-"):
+                teacher_val = ""
             entries.append(TimetableEntry(
                 course_code=code,
                 date=day,
@@ -1183,6 +1202,8 @@ def _read_timetable_upload_csv(
                 end=end_val,
                 student_count=0,
                 pinned=False,
+                section=sec_val,
+                teacher_name=teacher_val,
             ))
 
     if errors:
@@ -1237,11 +1258,17 @@ def _read_timetable_upload_xlsx(
                 course_col = col_map["course"]
                 start_col = col_map["start"]
                 end_col = col_map.get("end")
+                section_col = col_map.get("section")
+                teacher_col = col_map.get("teacher")
+                if teacher_col is None:
+                    teacher_col = col_map.get("teacher_name")
 
                 raw_date = row[date_col] if date_col < len(row) else None
                 raw_code = row[course_col] if course_col < len(row) else None
                 raw_start = row[start_col] if start_col < len(row) else None
                 raw_end = row[end_col] if end_col is not None and end_col < len(row) else None
+                raw_sec = row[section_col] if section_col is not None and section_col < len(row) else None
+                raw_teacher = row[teacher_col] if teacher_col is not None and teacher_col < len(row) else None
 
                 if raw_date is None or raw_code is None or raw_start is None:
                     continue
@@ -1277,6 +1304,12 @@ def _read_timetable_upload_xlsx(
                         end_time_val = parse_time(end_text)
                     except (ValueError, AttributeError):
                         pass
+                sec_val = str(raw_sec).strip() if raw_sec is not None else ""
+                if sec_val in ("—", "-"):
+                    sec_val = ""
+                teacher_val = str(raw_teacher).strip() if raw_teacher is not None else ""
+                if teacher_val in ("—", "-"):
+                    teacher_val = ""
                 entries.append(TimetableEntry(
                     course_code=code,
                     date=row_day,
@@ -1285,6 +1318,8 @@ def _read_timetable_upload_xlsx(
                     end=end_time_val,
                     student_count=0,
                     pinned=False,
+                    section=sec_val,
+                    teacher_name=teacher_val,
                 ))
             continue
 
@@ -1295,6 +1330,10 @@ def _read_timetable_upload_xlsx(
         course_col = col_map.get("course")
         start_col = col_map.get("start")
         end_col = col_map.get("end")
+        section_col = col_map.get("section")
+        teacher_col = col_map.get("teacher")
+        if teacher_col is None:
+            teacher_col = col_map.get("teacher_name")
         if course_col is None or start_col is None:
             continue
 
@@ -1302,6 +1341,8 @@ def _read_timetable_upload_xlsx(
             code_val = row[course_col] if course_col < len(row) else None
             start_val_raw = row[start_col] if start_col is not None and start_col < len(row) else None
             end_val_raw = row[end_col] if end_col is not None and end_col < len(row) else None
+            sec_raw = row[section_col] if section_col is not None and section_col < len(row) else None
+            teacher_raw = row[teacher_col] if teacher_col is not None and teacher_col < len(row) else None
 
             if not code_val:
                 continue
@@ -1325,7 +1366,11 @@ def _read_timetable_upload_xlsx(
             seen.add(code)
 
             try:
-                start_text = str(start_val_raw).strip()
+                start_text = (
+                    start_val_raw.strftime("%H:%M")
+                    if hasattr(start_val_raw, "strftime")
+                    else str(start_val_raw).strip()
+                )
                 start_time_val = parse_time(start_text)
             except (ValueError, AttributeError):
                 continue
@@ -1333,9 +1378,21 @@ def _read_timetable_upload_xlsx(
             end_time_val = start_time_val
             if end_val_raw:
                 try:
-                    end_time_val = parse_time(str(end_val_raw).strip())
+                    end_text = (
+                        end_val_raw.strftime("%H:%M")
+                        if hasattr(end_val_raw, "strftime")
+                        else str(end_val_raw).strip()
+                    )
+                    end_time_val = parse_time(end_text)
                 except (ValueError, AttributeError):
                     pass
+
+            sec_val = str(sec_raw).strip() if sec_raw is not None else ""
+            if sec_val in ("—", "-"):
+                sec_val = ""
+            teacher_val = str(teacher_raw).strip() if teacher_raw is not None else ""
+            if teacher_val in ("—", "-"):
+                teacher_val = ""
 
             entries.append(TimetableEntry(
                 course_code=code,
@@ -1345,6 +1402,8 @@ def _read_timetable_upload_xlsx(
                 end=end_time_val,
                 student_count=0,
                 pinned=False,
+                section=sec_val,
+                teacher_name=teacher_val,
             ))
 
     if errors:
@@ -1384,7 +1443,7 @@ def csv_templates() -> dict[str, bytes]:
         "buildings.csv": (BUILDING_COLUMNS, ["B1", "Main Block", "3", "true", "true"]),
         "rooms.csv": (ROOM_COLUMNS, ["B1", "R101", "0", "6", "8"]),
         "blocked.csv": (BLOCKED_COLUMNS, ["B1", "R101", "2", "3"]),
-        "courses.csv": (COURSE_COLUMNS, ["C001", "120"]),
+        "courses.csv": (COURSE_TEMPLATE_COLUMNS, ["C001", "120", "BSCS-A", "Dr. Nadia Khan"]),
         "students.csv": (STUDENT_COLUMNS, ["R0001", "Asha Rao", "false"]),
         "attendance_<course_code>.csv": (ATTENDANCE_COLUMNS, ["R0001"]),
         "timetable.csv": (TIMETABLE_COLUMNS, ["C001", "2027-01-11", "09:00"]),

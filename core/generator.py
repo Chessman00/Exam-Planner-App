@@ -22,6 +22,17 @@ FIRST_NAMES = ["Asha", "Ravi", "Meera", "Karan", "Neha", "Arjun", "Divya", "Imra
                "Isha", "Tarun"]
 LAST_NAMES = ["Rao", "Sharma", "Iyer", "Khan", "Patel", "Nair", "Singh", "Das", "Mehta",
               "Gupta", "Reddy", "Joshi", "Bose", "Menon", "Kapoor", "Verma"]
+SECTIONS = ["BSCS-A", "BSCS-B", "BSSE-A", "BSAI-A", "BSDS-A", "BSCS-C"]
+TEACHERS = [
+    "Dr. Nadia Khan",
+    "Prof. Tariq Mahmood",
+    "Dr. Sana Farooq",
+    "Mr. Bilal Ahmed",
+    "Ms. Hina Qureshi",
+    "Dr. Kamran Siddiqui",
+    "Prof. Ayesha Malik",
+    "Mr. Usman Raza",
+]
 START_DATE = date(2027, 1, 11)   # a Monday
 DURATIONS = [60, 90, 120]
 DAY_START, DAY_END, WAIT = "09:00", "18:00", 30
@@ -194,7 +205,12 @@ def generate_dataset(n_students, seed=42, kind="feasible"):
     programmes = split_into_programmes(codes)
     students, enrolment, flagged_count = make_students_and_attendance(rng, n_students, programmes)
     durations = [120] + [rng.choice(DURATIONS) for _ in codes[1:]]   # L = 120 -> 3 sessions/day
-    courses = pd.DataFrame({"course_code": codes, "duration_minutes": [str(d) for d in durations]})
+    courses = pd.DataFrame({
+        "course_code": codes,
+        "duration_minutes": [str(d) for d in durations],
+        "section": [SECTIONS[i % len(SECTIONS)] for i in range(n_courses)],
+        "teacher_name": [TEACHERS[i % len(TEACHERS)] for i in range(n_courses)],
+    })
     if kind == "infeasible":
         buildings, rooms, blocked = shrink_campus_for_infeasible(rng, enrolment, students, n_students)
     else:

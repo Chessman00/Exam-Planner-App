@@ -1,8 +1,8 @@
 """PDF visual report export for verified timetables and seating plans (zero streamlit/cloud imports).
 
-Generates crisp multi-page vector PDFs:
-  - Timetable PDF: KPI overview, Okabe-Ito color-coded Calendar grid, and day-broken Schedule table.
-  - Seating PDF: KPI overview, day-broken Room schedule, printable Room seat maps, and Student seats roster.
+Generates crisp multi-page visual vector PDFs:
+  - Timetable PDF: KPI overview and Okabe-Ito color-coded Calendar grid.
+  - Seating PDF: printable Room seat maps (one page per session and room).
 """
 
 from __future__ import annotations
@@ -69,27 +69,40 @@ def _draw_page_header(
         )
     )
 
-    ax.text(
-        MARGIN_X + 0.018,
-        0.941,
-        title,
-        fontsize=14.5,
-        fontweight="bold",
-        color="#FFFFFF",
-        va="center",
-        ha="left",
-        transform=ax.transAxes,
-    )
-    ax.text(
-        MARGIN_X + 0.018,
-        0.911,
-        subtitle,
-        fontsize=9.0,
-        color="#CBD5E1",
-        va="center",
-        ha="left",
-        transform=ax.transAxes,
-    )
+    if subtitle:
+        ax.text(
+            MARGIN_X + 0.018,
+            0.941,
+            title,
+            fontsize=14.5,
+            fontweight="bold",
+            color="#FFFFFF",
+            va="center",
+            ha="left",
+            transform=ax.transAxes,
+        )
+        ax.text(
+            MARGIN_X + 0.018,
+            0.911,
+            subtitle,
+            fontsize=9.0,
+            color="#CBD5E1",
+            va="center",
+            ha="left",
+            transform=ax.transAxes,
+        )
+    else:
+        ax.text(
+            MARGIN_X + 0.018,
+            0.931,
+            title,
+            fontsize=14.5,
+            fontweight="bold",
+            color="#FFFFFF",
+            va="center",
+            ha="left",
+            transform=ax.transAxes,
+        )
 
     # Footer divider + aligned labels
     ax.plot(
@@ -121,60 +134,83 @@ def _draw_page_header(
     )
 
 
+def _blend_with_white(hex_color: str, factor: float = 0.85) -> str:
+    """Blend a #RRGGBB hex color toward white by ``factor`` (0 = original, 1 = white)."""
+    cleaned = str(hex_color).strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    if len(cleaned) != 6:
+        return "#F8FAFC"
+    r = int(cleaned[0:2], 16)
+    g = int(cleaned[2:4], 16)
+    b = int(cleaned[4:6], 16)
+    f = max(0.0, min(1.0, float(factor)))
+    nr = int(round(r + (255 - r) * f))
+    ng = int(round(g + (255 - g) * f))
+    nb = int(round(b + (255 - b) * f))
+    return f"#{nr:02X}{ng:02X}{nb:02X}"
+
+
 def _draw_kpi_strip(ax: Any, items: list[tuple[str, str]], top_y: float = 0.870) -> float:
     """Draw equal-width KPI cards with top accent stripes and return y below the strip."""
     count = max(1, len(items))
-    gap = 0.014
+    gap = 0.015
     card_w = (CONTENT_W - gap * (count - 1)) / count
-    card_h = 0.072
+    card_h = 0.074
     bottom_y = top_y - card_h
 
     for idx, (label, val) in enumerate(items):
         x0 = MARGIN_X + idx * (card_w + gap)
+        accent = "#4F46E5" if idx % 2 == 0 else "#0F766E"
         box = FancyBboxPatch(
             (x0, bottom_y),
             card_w,
             card_h,
-            boxstyle="round,pad=0,rounding_size=0.008",
-            facecolor="#F8FAFC",
-            edgecolor="#CBD5E1",
-            linewidth=0.9,
+            boxstyle="round,pad=0,rounding_size=0.009",
+            facecolor="#FFFFFF",
+            edgecolor="#E2E8F0",
+            linewidth=0.95,
             transform=ax.transAxes,
+            zorder=2,
         )
         ax.add_patch(box)
         ax.add_patch(
-            plt.Rectangle(
-                (x0, top_y - 0.004),
-                card_w,
-                0.004,
-                facecolor="#4F46E5" if idx % 2 == 0 else "#0F766E",
+            FancyBboxPatch(
+                (x0 + 0.001, top_y - 0.0055),
+                card_w - 0.002,
+                0.0055,
+                boxstyle="round,pad=0,rounding_size=0.003",
+                facecolor=accent,
                 edgecolor="none",
                 transform=ax.transAxes,
+                zorder=3,
             )
         )
         ax.text(
-            x0 + 0.012,
-            top_y - 0.024,
+            x0 + 0.014,
+            top_y - 0.025,
             label,
-            fontsize=8.0,
+            fontsize=7.6,
             fontweight="bold",
-            color="#475569",
+            color="#64748B",
             va="center",
             ha="left",
             transform=ax.transAxes,
+            zorder=4,
         )
         ax.text(
-            x0 + 0.012,
-            bottom_y + 0.023,
+            x0 + 0.014,
+            bottom_y + 0.024,
             val,
-            fontsize=12.0,
+            fontsize=13.5,
             fontweight="bold",
             color="#0F172A",
             va="center",
             ha="left",
             transform=ax.transAxes,
+            zorder=4,
         )
-    return bottom_y - 0.022
+    return bottom_y - 0.024
 
 
 def _draw_calendar_grid_chunk(
@@ -186,8 +222,18 @@ def _draw_calendar_grid_chunk(
     subtitle: str,
     kpis: Optional[list[tuple[str, str]]],
     page_num: int,
+    section_by_course: Optional[dict[str, str]] = None,
+    venue_by_course: Optional[dict[str, str]] = None,
 ) -> None:
-    """Render one page containing the visual Calendar grid for up to DATES_PER_GRID dates."""
+    """Render one page containing the visual Calendar grid for up to DATES_PER_GRID dates.
+
+    Shows Course, optional Section, student count, and optional venue (Building/Floor/Room).
+    Teacher names are intentionally omitted from visual diagrams to keep layouts crisp.
+    """
+    sec_map = section_by_course or {}
+    venue_map = venue_by_course or {}
+    has_venues = any(bool(venue_map.get(e.course_code)) for e in entries)
+
     fig = plt.figure(figsize=(PAGE_WIDTH, PAGE_HEIGHT))
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")
@@ -213,70 +259,164 @@ def _draw_calendar_grid_chunk(
     grid_top -= 0.028
 
     n_cols = 1 + len(dates_chunk)
-    sess_col_w = min(0.14, CONTENT_W * 0.20)
+    sess_col_w = min(0.145, CONTENT_W * 0.19)
     date_col_w = (CONTENT_W - sess_col_w) / max(1, len(dates_chunk))
 
-    grid_bottom = 0.065
+    grid_bottom = 0.085
     avail_h = max(0.20, grid_top - grid_bottom)
-    header_h = min(0.056, avail_h * 0.16)
-    row_h = min(0.135, (avail_h - header_h) / max(1, len(sessions)))
+    header_h = min(0.062, avail_h * 0.18)
+    row_h = min(0.20 if has_venues else 0.16, (avail_h - header_h) / max(1, len(sessions)))
     total_h = header_h + len(sessions) * row_h
+    y_grid_bot = grid_top - total_h
 
     col_xs = [MARGIN_X]
     for i in range(len(dates_chunk)):
         col_xs.append(MARGIN_X + sess_col_w + i * date_col_w)
     col_ws = [sess_col_w] + [date_col_w] * len(dates_chunk)
-    headers = ["Session"] + [f"{d.isoformat()}\n({d.strftime('%a')})" for d in dates_chunk]
 
-    # Header & session-column background strips (low artist count)
+    # Outer rounded frame around the entire calendar grid
+    ax.add_patch(
+        FancyBboxPatch(
+            (MARGIN_X, y_grid_bot),
+            CONTENT_W,
+            total_h,
+            boxstyle="round,pad=0,rounding_size=0.008",
+            facecolor="#FFFFFF",
+            edgecolor="#CBD5E1",
+            linewidth=1.0,
+            transform=ax.transAxes,
+            zorder=1,
+        )
+    )
+
+    # Header strip with subtle indigo bottom accent line
+    ax.add_patch(
+        FancyBboxPatch(
+            (MARGIN_X, grid_top - header_h),
+            CONTENT_W,
+            header_h,
+            boxstyle="round,pad=0,rounding_size=0.006",
+            facecolor="#0F172A",
+            edgecolor="none",
+            transform=ax.transAxes,
+            zorder=2,
+        )
+    )
     ax.add_patch(
         plt.Rectangle(
             (MARGIN_X, grid_top - header_h),
             CONTENT_W,
-            header_h,
-            facecolor="#0F172A",
+            0.0028,
+            facecolor="#6366F1",
             edgecolor="none",
             transform=ax.transAxes,
-        )
-    )
-    ax.add_patch(
-        plt.Rectangle(
-            (MARGIN_X, grid_top - total_h),
-            sess_col_w,
-            len(sessions) * row_h,
-            facecolor="#F8FAFC",
-            edgecolor="none",
-            transform=ax.transAxes,
+            zorder=3,
         )
     )
 
-    for c_idx in range(n_cols):
+    # Subtle alternating row bands
+    for r_idx in range(len(sessions)):
+        y_top = grid_top - header_h - r_idx * row_h
+        y_bot = y_top - row_h
+        row_bg = "#FFFFFF" if r_idx % 2 == 0 else "#F8FAFC"
+        ax.add_patch(
+            plt.Rectangle(
+                (MARGIN_X + 0.001, y_bot + 0.001),
+                CONTENT_W - 0.002,
+                row_h - 0.001,
+                facecolor=row_bg,
+                edgecolor="none",
+                transform=ax.transAxes,
+                zorder=1.5,
+            )
+        )
+        # Slightly cooler tint on session column
+        ax.add_patch(
+            plt.Rectangle(
+                (MARGIN_X + 0.001, y_bot + 0.001),
+                sess_col_w - 0.001,
+                row_h - 0.001,
+                facecolor="#F1F5F9" if r_idx % 2 == 1 else "#F8FAFC",
+                edgecolor="none",
+                transform=ax.transAxes,
+                zorder=1.6,
+            )
+        )
+
+    # Header labels (two-line styling for dates)
+    ax.text(
+        col_xs[0] + col_ws[0] / 2,
+        grid_top - header_h / 2,
+        "Session",
+        fontsize=8.8,
+        fontweight="bold",
+        color="#FFFFFF",
+        va="center",
+        ha="center",
+        transform=ax.transAxes,
+        zorder=4,
+    )
+    for d_idx, day in enumerate(dates_chunk):
+        c_idx = d_idx + 1
+        cx = col_xs[c_idx] + col_ws[c_idx] / 2
         ax.text(
-            col_xs[c_idx] + col_ws[c_idx] / 2,
-            grid_top - header_h / 2,
-            headers[c_idx],
-            fontsize=8.6,
+            cx,
+            grid_top - header_h * 0.36,
+            day.isoformat(),
+            fontsize=8.8,
             fontweight="bold",
             color="#FFFFFF",
             va="center",
             ha="center",
             transform=ax.transAxes,
+            zorder=4,
+        )
+        ax.text(
+            cx,
+            grid_top - header_h * 0.72,
+            f"({day.strftime('%a')})",
+            fontsize=7.5,
+            color="#CBD5E1",
+            va="center",
+            ha="center",
+            transform=ax.transAxes,
+            zorder=4,
         )
 
     for r_idx, (sess_idx, start_str) in enumerate(sessions):
         y_top = grid_top - header_h - r_idx * row_h
         y_bot = y_top - row_h
         sess_label = f"S{sess_idx + 1} · {start_str}" if sess_idx >= 0 else start_str
+
+        # Styled session pill
+        pill_w = min(col_ws[0] - 0.018, 0.112)
+        pill_h = min(0.044, row_h * 0.56)
+        pill_x = col_xs[0] + (col_ws[0] - pill_w) / 2
+        pill_y = y_bot + (row_h - pill_h) / 2
+        ax.add_patch(
+            FancyBboxPatch(
+                (pill_x, pill_y),
+                pill_w,
+                pill_h,
+                boxstyle="round,pad=0,rounding_size=0.008",
+                facecolor="#EEF2FF",
+                edgecolor="#C7D2FE",
+                linewidth=0.85,
+                transform=ax.transAxes,
+                zorder=3,
+            )
+        )
         ax.text(
             col_xs[0] + col_ws[0] / 2,
             y_bot + row_h / 2,
             sess_label,
-            fontsize=8.6,
+            fontsize=8.4,
             fontweight="bold",
-            color="#0F172A",
+            color="#312E81",
             va="center",
             ha="center",
             transform=ax.transAxes,
+            zorder=4,
         )
 
         for d_idx, day in enumerate(dates_chunk):
@@ -296,291 +436,277 @@ def _draw_calendar_grid_chunk(
                     col_xs[c_idx] + col_ws[c_idx] / 2,
                     y_bot + row_h / 2,
                     "—",
-                    fontsize=9,
+                    fontsize=9.5,
                     color="#94A3B8",
                     va="center",
                     ha="center",
                     transform=ax.transAxes,
+                    zorder=3,
                 )
                 continue
 
             n_chips = len(matching)
-            pad_x = 0.008
-            pad_y = 0.006
+            pad_x = 0.0085
+            pad_y = 0.0065
             chip_w = col_ws[c_idx] - 2 * pad_x
-            chip_h = min(0.036, (row_h - pad_y * (n_chips + 1)) / max(1, n_chips))
+            max_chip_h = 0.072 if has_venues else 0.044
+            chip_h = max(0.020, min(max_chip_h, (row_h - pad_y * (n_chips + 1)) / max(1, n_chips)))
             total_chips_h = n_chips * chip_h + (n_chips - 1) * pad_y
             start_chip_y = y_bot + (row_h + total_chips_h) / 2 - chip_h
 
             for m_idx, entry in enumerate(matching):
+                cx0 = col_xs[c_idx] + pad_x
                 cy = start_chip_y - m_idx * (chip_h + pad_y)
                 palette = colors[entry.course_code]
+                base_bg = palette["bg"]
+                soft_bg = _blend_with_white(base_bg, 0.86)
+                soft_border = _blend_with_white(base_bg, 0.45)
+
+                # Soft-tinted exam card
                 chip = FancyBboxPatch(
-                    (col_xs[c_idx] + pad_x, cy),
+                    (cx0, cy),
                     chip_w,
                     chip_h,
                     boxstyle="round,pad=0,rounding_size=0.007",
-                    facecolor=palette["bg"],
-                    edgecolor="#0F172A" if "dashed" not in palette["border"] else "#475569",
-                    linewidth=0.75,
+                    facecolor=soft_bg,
+                    edgecolor=soft_border,
+                    linewidth=0.85,
                     linestyle="--" if "dashed" in palette["border"] else "-",
                     transform=ax.transAxes,
+                    zorder=3,
                 )
                 ax.add_patch(chip)
-                chip_txt = f"{entry.course_code} ({int(entry.student_count)})"
-                ax.text(
-                    col_xs[c_idx] + col_ws[c_idx] / 2,
-                    cy + chip_h / 2,
-                    chip_txt,
-                    fontsize=7.8 if n_chips <= 2 else 6.8,
-                    fontweight="bold",
-                    color=palette["fg"],
-                    va="center",
-                    ha="center",
-                    transform=ax.transAxes,
-                )
 
-    # Lightweight grid lines
-    y_grid_bot = grid_top - total_h
-    for r_idx in range(len(sessions) + 1):
-        y_line = grid_top - header_h - r_idx * row_h
-        ax.plot([MARGIN_X, MARGIN_X + CONTENT_W], [y_line, y_line], color="#CBD5E1", linewidth=0.8, transform=ax.transAxes)
-    for x_line in col_xs + [MARGIN_X + CONTENT_W]:
-        ax.plot([x_line, x_line], [y_grid_bot, grid_top], color="#CBD5E1", linewidth=0.8, transform=ax.transAxes)
-
-    pdf.savefig(fig)
-    plt.close(fig)
-
-
-def _draw_grouped_daily_tables(
-    pdf: PdfPages,
-    page_title: str,
-    subtitle: str,
-    footer_prefix: str,
-    cols: list[str],
-    col_widths: list[float],
-    col_aligns: list[str],
-    day_sections: list[tuple[Any, str, list[tuple[list[str], str]]]],
-    start_page_num: int,
-    kpis: Optional[list[tuple[str, str]]] = None,
-) -> int:
-    """Render flush-aligned day-broken tables using lightweight row strips + grid lines."""
-    row_h = 0.028
-    header_h = 0.031
-    day_banner_h = 0.035
-    bottom_limit = 0.062
-
-    # Normalize col_widths to exact CONTENT_W so banners and tables align flush
-    w_sum = sum(col_widths)
-    norm_widths = [w * CONTENT_W / w_sum for w in col_widths]
-
-    page_num = start_page_num
-    fig = plt.figure(figsize=(PAGE_WIDTH, PAGE_HEIGHT))
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.axis("off")
-    _draw_page_header(
-        ax,
-        page_title,
-        subtitle,
-        f"{footer_prefix} · Page {page_num}",
-    )
-    cursor_y = _draw_kpi_strip(ax, kpis) if kpis else 0.865
-
-    def _draw_header_row(y_pos: float) -> float:
-        ax.add_patch(
-            plt.Rectangle(
-                (MARGIN_X, y_pos - header_h),
-                CONTENT_W,
-                header_h,
-                facecolor="#0F172A",
-                edgecolor="none",
-                transform=ax.transAxes,
-            )
-        )
-        x = MARGIN_X
-        for col_name, w, align in zip(cols, norm_widths, col_aligns):
-            tx = x + 0.009 if align == "left" else x + w / 2
-            ax.text(
-                tx,
-                y_pos - header_h / 2,
-                col_name,
-                fontsize=8.5,
-                fontweight="bold",
-                color="#FFFFFF",
-                va="center",
-                ha=align,
-                transform=ax.transAxes,
-            )
-            x += w
-        return y_pos - header_h
-
-    def _stroke_table_grid(top_y: float, bot_y: float, row_count: int) -> None:
-        # Outer box + horizontal row lines + column dividers
-        x = MARGIN_X
-        for _w in norm_widths[:-1]:
-            x += _w
-            ax.plot([x, x], [bot_y, top_y], color="#CBD5E1", linewidth=0.65, transform=ax.transAxes)
-        for r_i in range(row_count + 1):
-            y_l = top_y - header_h - r_i * row_h
-            ax.plot([MARGIN_X, MARGIN_X + CONTENT_W], [y_l, y_l], color="#CBD5E1", linewidth=0.65, transform=ax.transAxes)
-        ax.plot([MARGIN_X, MARGIN_X], [bot_y, top_y], color="#94A3B8", linewidth=0.8, transform=ax.transAxes)
-        ax.plot([MARGIN_X + CONTENT_W, MARGIN_X + CONTENT_W], [bot_y, top_y], color="#94A3B8", linewidth=0.8, transform=ax.transAxes)
-
-    def _new_page() -> float:
-        nonlocal fig, ax, page_num
-        pdf.savefig(fig)
-        plt.close(fig)
-        page_num += 1
-        fig = plt.figure(figsize=(PAGE_WIDTH, PAGE_HEIGHT))
-        ax = fig.add_axes([0, 0, 1, 1])
-        ax.axis("off")
-        _draw_page_header(
-            ax,
-            f"{page_title} (continued)",
-            subtitle,
-            f"{footer_prefix} · Page {page_num}",
-        )
-        return 0.865
-
-    for _day, banner_text, row_specs in day_sections:
-        needed_h = day_banner_h + header_h + min(len(row_specs), 4) * row_h + 0.020
-        if cursor_y - needed_h < bottom_limit and cursor_y < 0.82:
-            cursor_y = _new_page()
-
-        # Flush day banner (pad=0, exact MARGIN_X and CONTENT_W)
-        banner = FancyBboxPatch(
-            (MARGIN_X, cursor_y - day_banner_h),
-            CONTENT_W,
-            day_banner_h,
-            boxstyle="round,pad=0,rounding_size=0.006",
-            facecolor="#EEF2FF",
-            edgecolor="#C7D2FE",
-            linewidth=0.9,
-            transform=ax.transAxes,
-        )
-        ax.add_patch(banner)
-        ax.add_patch(
-            plt.Rectangle(
-                (MARGIN_X, cursor_y - day_banner_h),
-                0.005,
-                day_banner_h,
-                facecolor="#4F46E5",
-                edgecolor="none",
-                transform=ax.transAxes,
-            )
-        )
-        ax.text(
-            MARGIN_X + 0.015,
-            cursor_y - day_banner_h / 2,
-            banner_text,
-            fontsize=9.6,
-            fontweight="bold",
-            color="#312E81",
-            va="center",
-            ha="left",
-            transform=ax.transAxes,
-        )
-        cursor_y -= day_banner_h + 0.005
-
-        block_top = cursor_y
-        cursor_y = _draw_header_row(cursor_y)
-        rows_on_page = 0
-
-        for values, bg in row_specs:
-            if cursor_y - row_h < bottom_limit:
-                _stroke_table_grid(block_top, cursor_y, rows_on_page)
-                cursor_y = _new_page()
-                block_top = cursor_y
-                cursor_y = _draw_header_row(cursor_y)
-                rows_on_page = 0
-
-            if bg != "#FFFFFF":
+                # Left Okabe-Ito color accent bar
+                bar_w = min(0.0055, chip_w * 0.04)
                 ax.add_patch(
-                    plt.Rectangle(
-                        (MARGIN_X, cursor_y - row_h),
-                        CONTENT_W,
-                        row_h,
-                        facecolor=bg,
+                    FancyBboxPatch(
+                        (cx0 + 0.0005, cy + 0.0015),
+                        bar_w,
+                        max(0.004, chip_h - 0.003),
+                        boxstyle="round,pad=0,rounding_size=0.002",
+                        facecolor=base_bg,
                         edgecolor="none",
                         transform=ax.transAxes,
+                        zorder=4,
                     )
                 )
 
-            x = MARGIN_X
-            for val, w, align in zip(values, norm_widths, col_aligns):
-                tx = x + 0.009 if align == "left" else x + w / 2
-                ax.text(
-                    tx,
-                    cursor_y - row_h / 2,
-                    val,
-                    fontsize=8.2,
-                    color="#0F172A",
-                    va="center",
-                    ha=align,
-                    transform=ax.transAxes,
-                )
-                x += w
-            cursor_y -= row_h
-            rows_on_page += 1
+                sec_val = str(sec_map.get(entry.course_code) or getattr(entry, "section", "") or "").strip()
+                venue_txt = str(venue_map.get(entry.course_code) or "").strip()
+                title_txt = f"{entry.course_code} ({sec_val})" if sec_val else entry.course_code
+                count_txt = str(int(entry.student_count))
 
-        _stroke_table_grid(block_top, cursor_y, rows_on_page)
-        cursor_y -= 0.020
+                inner_left = cx0 + bar_w + 0.0075
+                badge_w = min(0.032, chip_w * 0.22)
+                badge_h = min(0.022, chip_h * 0.42 if venue_txt and chip_h >= 0.032 else chip_h * 0.68)
+                badge_x = cx0 + chip_w - badge_w - 0.006
+
+                if venue_txt and chip_h >= 0.032:
+                    top_line_y = cy + chip_h * 0.66
+                    bot_line_y = cy + chip_h * 0.30
+                    if len(venue_txt) > 30:
+                        venue_txt = venue_txt[:29] + "…"
+                    ax.text(
+                        inner_left,
+                        top_line_y,
+                        title_txt,
+                        fontsize=7.6 if n_chips <= 2 else 6.5,
+                        fontweight="bold",
+                        color="#0F172A",
+                        va="center",
+                        ha="left",
+                        transform=ax.transAxes,
+                        zorder=5,
+                    )
+                    # Student count pill
+                    ax.add_patch(
+                        FancyBboxPatch(
+                            (badge_x, top_line_y - badge_h / 2),
+                            badge_w,
+                            badge_h,
+                            boxstyle="round,pad=0,rounding_size=0.005",
+                            facecolor=base_bg,
+                            edgecolor="none",
+                            transform=ax.transAxes,
+                            zorder=4,
+                        )
+                    )
+                    ax.text(
+                        badge_x + badge_w / 2,
+                        top_line_y,
+                        count_txt,
+                        fontsize=6.8 if n_chips <= 2 else 5.8,
+                        fontweight="bold",
+                        color=palette["fg"],
+                        va="center",
+                        ha="center",
+                        transform=ax.transAxes,
+                        zorder=5,
+                    )
+                    ax.text(
+                        inner_left,
+                        bot_line_y,
+                        venue_txt,
+                        fontsize=6.4 if n_chips <= 2 else 5.5,
+                        color="#475569",
+                        va="center",
+                        ha="left",
+                        transform=ax.transAxes,
+                        zorder=5,
+                    )
+                else:
+                    mid_y = cy + chip_h / 2
+                    ax.text(
+                        inner_left,
+                        mid_y,
+                        title_txt,
+                        fontsize=7.6 if n_chips <= 2 else 6.4,
+                        fontweight="bold",
+                        color="#0F172A",
+                        va="center",
+                        ha="left",
+                        transform=ax.transAxes,
+                        zorder=5,
+                    )
+                    ax.add_patch(
+                        FancyBboxPatch(
+                            (badge_x, mid_y - badge_h / 2),
+                            badge_w,
+                            badge_h,
+                            boxstyle="round,pad=0,rounding_size=0.005",
+                            facecolor=base_bg,
+                            edgecolor="none",
+                            transform=ax.transAxes,
+                            zorder=4,
+                        )
+                    )
+                    ax.text(
+                        badge_x + badge_w / 2,
+                        mid_y,
+                        count_txt,
+                        fontsize=6.7 if n_chips <= 2 else 5.6,
+                        fontweight="bold",
+                        color=palette["fg"],
+                        va="center",
+                        ha="center",
+                        transform=ax.transAxes,
+                        zorder=5,
+                    )
+
+    # Soft inner divider lines
+    for r_idx in range(1, len(sessions)):
+        y_line = grid_top - header_h - r_idx * row_h
+        ax.plot(
+            [MARGIN_X, MARGIN_X + CONTENT_W],
+            [y_line, y_line],
+            color="#E2E8F0",
+            linewidth=0.8,
+            transform=ax.transAxes,
+            zorder=2.5,
+        )
+    for x_line in col_xs[1:]:
+        ax.plot(
+            [x_line, x_line],
+            [y_grid_bot, grid_top - header_h],
+            color="#E2E8F0",
+            linewidth=0.8,
+            transform=ax.transAxes,
+            zorder=2.5,
+        )
+
+    # Compact Course Color Key strip below the grid when vertical space permits
+    if y_grid_bot >= 0.13:
+        chunk_dates = set(dates_chunk)
+        key_codes = sorted({e.course_code for e in entries if e.date in chunk_dates})
+        if key_codes:
+            strip_top = min(y_grid_bot - 0.025, 0.165)
+            strip_h = 0.056
+            strip_bot = max(0.062, strip_top - strip_h)
+            ax.add_patch(
+                FancyBboxPatch(
+                    (MARGIN_X, strip_bot),
+                    CONTENT_W,
+                    strip_top - strip_bot,
+                    boxstyle="round,pad=0,rounding_size=0.007",
+                    facecolor="#F8FAFC",
+                    edgecolor="#E2E8F0",
+                    linewidth=0.8,
+                    transform=ax.transAxes,
+                    zorder=2,
+                )
+            )
+            ax.text(
+                MARGIN_X + 0.014,
+                (strip_top + strip_bot) / 2,
+                "Color key",
+                fontsize=7.6,
+                fontweight="bold",
+                color="#475569",
+                va="center",
+                ha="left",
+                transform=ax.transAxes,
+                zorder=3,
+            )
+            max_items = 10
+            shown_codes = key_codes[:max_items]
+            start_x = MARGIN_X + 0.095
+            avail_w = CONTENT_W - 0.11
+            slot_w = avail_w / max(1, min(len(shown_codes), 6))
+            per_row = max(1, min(6, len(shown_codes)))
+            n_rows_key = (len(shown_codes) + per_row - 1) // per_row
+            for idx, code in enumerate(shown_codes):
+                r_k = idx // per_row
+                c_k = idx % per_row
+                kx = start_x + c_k * slot_w
+                if n_rows_key == 1:
+                    ky = (strip_top + strip_bot) / 2
+                else:
+                    ky = strip_top - 0.016 - r_k * ((strip_top - strip_bot - 0.032) / max(1, n_rows_key - 1))
+                pal = colors[code]
+                ax.add_patch(
+                    FancyBboxPatch(
+                        (kx, ky - 0.006),
+                        0.010,
+                        0.012,
+                        boxstyle="round,pad=0,rounding_size=0.002",
+                        facecolor=pal["bg"],
+                        edgecolor="none",
+                        transform=ax.transAxes,
+                        zorder=3,
+                    )
+                )
+                sec_val = str(sec_map.get(code) or "").strip()
+                k_label = f"{code} ({sec_val})" if sec_val else code
+                if len(k_label) > 18:
+                    k_label = k_label[:17] + "…"
+                ax.text(
+                    kx + 0.014,
+                    ky,
+                    k_label,
+                    fontsize=7.0,
+                    fontweight="bold",
+                    color="#1E293B",
+                    va="center",
+                    ha="left",
+                    transform=ax.transAxes,
+                    zorder=3,
+                )
+            if len(key_codes) > max_items:
+                ax.text(
+                    MARGIN_X + CONTENT_W - 0.012,
+                    strip_bot + 0.012,
+                    f"+{len(key_codes) - max_items} more",
+                    fontsize=6.5,
+                    color="#64748B",
+                    va="center",
+                    ha="right",
+                    transform=ax.transAxes,
+                    zorder=3,
+                )
 
     pdf.savefig(fig)
     plt.close(fig)
-    return page_num + 1
-
-
-def _draw_daily_tables(
-    pdf: PdfPages,
-    entries: list[TimetableEntry],
-    subtitle: str,
-    start_page_num: int,
-) -> int:
-    """Render the timetable Schedule table broken clearly by every changing day."""
-    by_day: dict[Any, list[TimetableEntry]] = defaultdict(list)
-    for entry in entries:
-        by_day[entry.date].append(entry)
-
-    sections = []
-    for day in sorted(by_day):
-        day_entries = sorted(
-            by_day[day], key=lambda e: (e.start, e.session_index, e.course_code)
-        )
-        total_students = sum(int(e.student_count) for e in day_entries)
-        banner_text = (
-            f"{day.isoformat()} ({day.strftime('%A')}) — "
-            f"{len(day_entries)} exam(s) · {total_students} student seats"
-        )
-        rows = []
-        for idx, entry in enumerate(day_entries):
-            bg = "#FEF3C7" if entry.pinned else ("#FFFFFF" if idx % 2 == 0 else "#F8FAFC")
-            rows.append(
-                (
-                    [
-                        str(entry.session_index + 1 if entry.session_index >= 0 else idx + 1),
-                        format_time(entry.start),
-                        format_time(entry.end),
-                        str(entry.course_code),
-                        str(int(entry.student_count)),
-                        "Yes" if entry.pinned else "No",
-                    ],
-                    bg,
-                )
-            )
-        sections.append((day, banner_text, rows))
-
-    return _draw_grouped_daily_tables(
-        pdf=pdf,
-        page_title="Daily Schedule Breakdown",
-        subtitle=subtitle,
-        footer_prefix="Daily schedule",
-        cols=["Session", "Start", "End", "Course", "Students", "Moved by you"],
-        col_widths=[0.10, 0.11, 0.11, 0.33, 0.12, 0.16],
-        col_aligns=["center", "center", "center", "left", "center", "center"],
-        day_sections=sections,
-        start_page_num=start_page_num,
-    )
 
 
 def timetable_pdf(
@@ -588,12 +714,36 @@ def timetable_pdf(
     skipped: Iterable[str] = (),
     method: str = "",  # kept for signature compatibility; omitted from visual header
     duration_seconds: Optional[float] = None,  # kept for compatibility; omitted from visual header
+    inputs: Optional[ExamInputs] = None,
+    allocations: Optional[dict[str, Any]] = None,
 ) -> bytes:
-    """Render a multi-page PDF visual report of the Calendar grid and day-broken Schedule table."""
+    """Render a multi-page visual PDF of the KPI overview and Okabe-Ito Calendar grid."""
     del method, duration_seconds
     entries = list(timetable)
     skipped_list = [str(s) for s in skipped]
     buffer = io.BytesIO()
+
+    section_by_course: dict[str, str] = {}
+    for e in entries:
+        sec = str(getattr(e, "section", "") or "").strip()
+        if sec:
+            section_by_course[e.course_code] = sec
+    if inputs is not None:
+        for c in getattr(inputs, "courses", ()):
+            sec = str(getattr(c, "section", "") or "").strip()
+            if sec:
+                section_by_course[c.course_code] = sec
+
+    venue_by_course: dict[str, str] = {}
+    rooms_used = 0
+    if isinstance(allocations, dict):
+        by_course = allocations.get("by_course") or {}
+        for code, info in by_course.items():
+            if isinstance(info, dict):
+                v_short = str(info.get("venue_short") or info.get("room_display") or "").strip()
+                if v_short:
+                    venue_by_course[str(code)] = v_short
+        rooms_used = int(allocations.get("rooms_used") or 0)
 
     with PdfPages(buffer) as pdf:
         if not entries:
@@ -630,13 +780,13 @@ def timetable_pdf(
         )
 
         total_seats = sum(int(e.student_count) for e in entries)
-        moved_count = sum(1 for e in entries if e.pinned)
         kpis = [
             ("Exam days", str(len(dates))),
             ("Exams scheduled", str(len(entries))),
             ("Total exam seats", str(total_seats)),
-            ("Edited manually", str(moved_count)),
         ]
+        if rooms_used > 0:
+            kpis.append(("Rooms assigned", str(rooms_used)))
 
         page_num = 1
         for offset in range(0, len(dates), DATES_PER_GRID):
@@ -650,54 +800,84 @@ def timetable_pdf(
                 subtitle,
                 kpis if offset == 0 else None,
                 page_num,
+                section_by_course=section_by_course,
+                venue_by_course=venue_by_course,
             )
             page_num += 1
-
-        _draw_daily_tables(pdf, entries, subtitle, page_num)
 
     return buffer.getvalue()
 
 
-def _natural_roll_key(roll_no: str) -> list[Any]:
-    parts = re.split(r"(\d+)", str(roll_no).strip())
-    return [int(p) if p.isdigit() else p.casefold() for p in parts]
+def _natural_key(text: Any) -> list[tuple[int, Any]]:
+    """Natural sort key that compares embedded numbers numerically."""
+    parts = re.split(r"(\d+)", str(text).strip())
+    return [(0, int(p)) if p.isdigit() else (1, p.casefold()) for p in parts]
 
 
 def _draw_room_seat_map_page(
     pdf: PdfPages,
     day: Any,
     start_str: str,
+    end_str: str,
     room_obj: Any,
+    building_name: str,
     sess_seats: list[SeatAssignment],
     blocked_pos: set[tuple[int, int]],
     colors: dict[str, dict[str, Any]],
     subtitle: str,
     page_num: int,
+    section_by_course: Optional[dict[str, str]] = None,
 ) -> None:
-    """Render one crisp printable room seat map page with FRONT bar, Okabe-Ito seats, and legend."""
+    """Render one crisp printable room seat map page with FRONT bar, Okabe-Ito seats, and legend.
+
+    Shows Section alongside Course when available; Teacher names are intentionally omitted.
+    """
+    sec_map = section_by_course or {}
     fig = plt.figure(figsize=(PAGE_WIDTH, PAGE_HEIGHT))
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")
 
-    room_label = f"{room_obj.building_id}-{room_obj.room_id}"
+    b_id = str(room_obj.building_id)
+    r_id = str(room_obj.room_id)
+    floor_num = int(room_obj.floor)
+    b_name = str(building_name or "").strip()
+    building_display = f"{b_id} ({b_name})" if b_name else b_id
     rows = max(1, int(room_obj.rows))
     cols = max(1, int(room_obj.columns))
     cap = rows * cols
-    courses_in_room = ", ".join(sorted({s.course_code for s in sess_seats}))
+    courses_in_room = ", ".join(
+        f"{code} ({sec_map[code]})" if sec_map.get(code) else code
+        for code in sorted({s.course_code for s in sess_seats}, key=_natural_key)
+    )
 
     _draw_page_header(
         ax,
-        f"Room Seat Map — {room_label} ({day.isoformat()} · {start_str})",
+        f"Building {building_display} · Floor {floor_num} · Room {r_id}",
         subtitle,
-        f"Room seat map · Page {page_num}",
+        f"Building {b_id} · Floor {floor_num} · Room {r_id} · Page {page_num}",
     )
 
-    # Compact room summary strip
+    # Concise non-redundant session & occupancy info strip (Building/Floor/Room already in header title)
+    info_strip = FancyBboxPatch(
+        (MARGIN_X, 0.854),
+        CONTENT_W,
+        0.029,
+        boxstyle="round,pad=0,rounding_size=0.006",
+        facecolor="#F8FAFC",
+        edgecolor="#CBD5E1",
+        linewidth=0.8,
+        transform=ax.transAxes,
+    )
+    ax.add_patch(info_strip)
+    info_text = (
+        f"Date: {day.isoformat()} · Session: {start_str}–{end_str} · "
+        f"Occupancy: {len(sess_seats)} / {cap} · Courses: {courses_in_room}"
+    )
     ax.text(
-        MARGIN_X,
-        0.868,
-        f"Floor {room_obj.floor} · {len(sess_seats)} / {cap} seats occupied · Courses: {courses_in_room}",
-        fontsize=9.5,
+        MARGIN_X + 0.012,
+        0.8685,
+        info_text,
+        fontsize=9.0 if len(info_text) <= 110 else 8.0,
         fontweight="bold",
         color="#334155",
         va="center",
@@ -853,8 +1033,10 @@ def _draw_room_seat_map_page(
     # Legend strip (cleanly wrapped across up to 2 rows if needed)
     legend_y = 0.082
     lx = left
-    for _code, palette in colors.items():
-        item_w = min(0.18, 0.045 + 0.007 * len(palette["legend_label"]))
+    for code, palette in colors.items():
+        sec_val = str(sec_map.get(code) or "").strip()
+        legend_txt = f"{palette['legend_label']} ({sec_val})" if sec_val else palette["legend_label"]
+        item_w = min(0.22, 0.045 + 0.007 * len(legend_txt))
         if lx + item_w > 0.95:
             lx = left
             legend_y -= 0.032
@@ -872,7 +1054,7 @@ def _draw_room_seat_map_page(
         ax.text(
             lx + 0.022,
             legend_y + 0.011,
-            palette["legend_label"],
+            legend_txt,
             fontsize=8.2,
             color="#0F172A",
             va="center",
@@ -920,7 +1102,7 @@ def seating_pdf(
     method: str = "",  # kept for signature compatibility; omitted from visual header
     duration_seconds: Optional[float] = None,  # kept for compatibility; omitted from visual header
 ) -> bytes:
-    """Render a multi-page PDF visual report for Seating Arrangement."""
+    """Render a multi-page visual PDF containing only printable Room Seat Map pages."""
     del method, duration_seconds
     entries = list(timetable)
     seats = list(seating)
@@ -951,138 +1133,70 @@ def seating_pdf(
             plt.close(fig)
             return buffer.getvalue()
 
-        dates = sorted({s.date for s in seats})
         sessions = sorted({(s.date, s.start) for s in seats})
-        rooms_used = sorted({(s.building_id, s.room_id) for s in seats})
-        subtitle = (
-            f"{dates[0].isoformat()} to {dates[-1].isoformat()} · "
-            f"{len(rooms_used)} room(s) · {len(seats)} seatings · Verified plan"
-        )
 
-        kpis = [
-            ("Sessions", str(len(sessions))),
-            ("Rooms used", str(len(rooms_used))),
-            ("Distinct students", str(len({s.roll_no for s in seats}))),
-            ("Total seatings", str(len(seats))),
-        ]
+        end_by_exam = {(e.date, e.start, e.course_code): e.end for e in entries}
+        end_by_day_course = {(e.date, e.course_code): e.end for e in entries}
+        section_by_course: dict[str, str] = {}
+        for e in entries:
+            sec = str(getattr(e, "section", "") or "").strip()
+            if sec:
+                section_by_course[e.course_code] = sec
+        for c in getattr(inputs, "courses", ()):
+            sec = str(getattr(c, "section", "") or "").strip()
+            if sec:
+                section_by_course[c.course_code] = sec
 
-        end_by_exam = {(e.date, e.start, e.course_code): format_time(e.end) for e in entries}
+        building_names = {b.building_id: str(b.name).strip() for b in inputs.buildings}
         room_lookup = {(r.building_id, r.room_id): r for r in inputs.rooms}
         blocked_by_room: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
         for b in inputs.blocked:
             blocked_by_room[(b.building_id, b.room_id)].add((b.row, b.column))
 
-        # 1. Day-broken Room schedule
-        room_groups: dict[tuple[Any, str, str, str, str], list[SeatAssignment]] = defaultdict(list)
-        for s in seats:
-            room_groups[(s.date, format_time(s.start), s.building_id, s.room_id, s.course_code)].append(s)
-
-        room_sections = []
-        for day in dates:
-            day_keys = sorted(k for k in room_groups if k[0] == day)
-            day_total = sum(len(room_groups[k]) for k in day_keys)
-            banner_text = (
-                f"{day.isoformat()} ({day.strftime('%A')}) — "
-                f"{len(day_keys)} room-course block(s) · {day_total} student seatings"
-            )
-            rows = []
-            for idx, key in enumerate(day_keys):
-                _, start_s, b_id, r_id, course = key
-                grp = room_groups[key]
-                rows_used = ", ".join(str(r) for r in sorted({s.row for s in grp}))
-                end_s = end_by_exam.get((day, grp[0].start, course), start_s)
-                bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
-                rows.append(
-                    (
-                        [start_s, end_s, f"{b_id}-{r_id}", course, str(len(grp)), rows_used],
-                        bg,
-                    )
-                )
-            room_sections.append((day, banner_text, rows))
-
-        page_num = _draw_grouped_daily_tables(
-            pdf=pdf,
-            page_title="Exam Seating Plan — Room Schedule",
-            subtitle=subtitle,
-            footer_prefix="Room schedule",
-            cols=["Start", "End", "Room", "Course", "Seated", "Rows used"],
-            col_widths=[0.11, 0.11, 0.17, 0.22, 0.10, 0.22],
-            col_aligns=["center", "center", "left", "left", "center", "left"],
-            day_sections=room_sections,
-            start_page_num=1,
-            kpis=kpis,
-        )
-
-        # 2. Room seat map pages
         by_sess_room: dict[tuple[Any, Any, str, str], list[SeatAssignment]] = defaultdict(list)
         for s in seats:
             by_sess_room[(s.date, s.start, s.building_id, s.room_id)].append(s)
 
+        page_num = 1
         for day, start_t in sessions:
             sess_courses = sorted({s.course_code for s in seats if s.date == day and s.start == start_t})
             colors = theme.course_color_map(sess_courses)
-            for b_id, r_id in sorted(
-                {(k[2], k[3]) for k in by_sess_room if k[0] == day and k[1] == start_t}
-            ):
-                room_obj = room_lookup.get((b_id, r_id))
-                if room_obj is None:
-                    continue
+            sess_rooms = [
+                (k[2], k[3])
+                for k in by_sess_room
+                if k[0] == day and k[1] == start_t and (k[2], k[3]) in room_lookup
+            ]
+            sess_rooms.sort(
+                key=lambda br: (
+                    _natural_key(br[0]),
+                    int(room_lookup[br].floor),
+                    _natural_key(br[1]),
+                )
+            )
+            for b_id, r_id in sess_rooms:
+                room_obj = room_lookup[(b_id, r_id)]
+                room_seats = by_sess_room[(day, start_t, b_id, r_id)]
+                room_ends = []
+                for s in room_seats:
+                    if (day, start_t, s.course_code) in end_by_exam:
+                        room_ends.append(end_by_exam[(day, start_t, s.course_code)])
+                    elif (day, s.course_code) in end_by_day_course:
+                        room_ends.append(end_by_day_course[(day, s.course_code)])
+                end_str = format_time(max(room_ends)) if room_ends else format_time(start_t)
                 _draw_room_seat_map_page(
                     pdf=pdf,
                     day=day,
                     start_str=format_time(start_t),
+                    end_str=end_str,
                     room_obj=room_obj,
-                    sess_seats=by_sess_room[(day, start_t, b_id, r_id)],
+                    building_name=building_names.get(b_id, ""),
+                    sess_seats=room_seats,
                     blocked_pos=blocked_by_room.get((b_id, r_id), set()),
                     colors=colors,
-                    subtitle=subtitle,
+                    subtitle="",
                     page_num=page_num,
+                    section_by_course=section_by_course,
                 )
                 page_num += 1
-
-        # 3. Day-broken Student seats roster (no accessibility flags)
-        student_sections = []
-        for day in dates:
-            day_seats = sorted(
-                (s for s in seats if s.date == day),
-                key=lambda s: (_natural_roll_key(s.roll_no), s.start, s.course_code),
-            )
-            banner_text = (
-                f"{day.isoformat()} ({day.strftime('%A')}) — "
-                f"{len(day_seats)} student seat assignment(s)"
-            )
-            rows = []
-            for idx, s in enumerate(day_seats):
-                start_s = format_time(s.start)
-                end_s = end_by_exam.get((day, s.start, s.course_code), start_s)
-                bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
-                rows.append(
-                    (
-                        [
-                            start_s,
-                            end_s,
-                            str(s.course_code),
-                            f"{s.building_id}-{s.room_id}",
-                            str(int(s.row)),
-                            str(int(s.column)),
-                            str(s.roll_no),
-                            str(s.name),
-                        ],
-                        bg,
-                    )
-                )
-            student_sections.append((day, banner_text, rows))
-
-        _draw_grouped_daily_tables(
-            pdf=pdf,
-            page_title="Daily Student Seats Roster",
-            subtitle=subtitle,
-            footer_prefix="Student seats",
-            cols=["Start", "End", "Course", "Room", "Row", "Seat", "Roll No", "Name"],
-            col_widths=[0.08, 0.08, 0.12, 0.14, 0.07, 0.07, 0.13, 0.24],
-            col_aligns=["center", "center", "left", "left", "center", "center", "center", "left"],
-            day_sections=student_sections,
-            start_page_num=page_num,
-        )
 
     return buffer.getvalue()
