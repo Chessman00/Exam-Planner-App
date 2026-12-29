@@ -1,0 +1,19 @@
+course_code,duration_minutes,section,teacher_name
+CS101,90,BSCS-A,Dr. Nadia Khan
+CS102,120,BSCS-B,Prof. Tariq Mahmood
+CS201,90,BSCS-C,Dr. Kamran Siddiqui
+CS202,60,BSCS-D,Mr. Bilal Ahmed
+CS301,120,BSCS-E,Dr. Sana Farooq
+CS302,90,BSCS-F,Ms. Hina Qureshi
+SE101,90,BSSE-A,Prof. Ayesha Malik
+SE102,120,BSSE-B,Mr. Usman Raza
+SE201,90,BSSE-C,Dr. Salman Qureshi
+SE202,60,BSSE-D,Ms. Rabia Siddiqui
+SE301,120,BSSE-E,Dr. Fahad Mahmood
+SE302,90,BSSE-F,Mr. Haris Ansari
+AI101,90,BSAI-A,Dr. Imran Shaikh
+AI102,120,BSAI-B,Ms. Maham Tariq
+AI201,90,BSAI-C,Dr. Zainab Bukhari
+AI202,60,BSAI-D,Mr. Adeel Hassan
+AI301,120,BSAI-E,Prof. Omar Farooq
+AI302,90,BSAI-F,Ms. Sidra Nawaz

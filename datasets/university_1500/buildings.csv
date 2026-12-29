@@ -1,0 +1,4 @@
+building_id,name,floors,medical_assistance,ramp
+B1,Main Academic Block,3,true,true
+B2,Computing Block,3,true,true
+B3,Engineering Annex,3,false,true

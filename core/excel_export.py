@@ -9,8 +9,10 @@ import csv
 import io
 import re
 from collections import defaultdict
+from copy import copy
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import Cell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -64,6 +66,9 @@ def _set_cell_value(cell, value):
 
 def _next_row_index(sheet):
     """Return the next 1-based row index to write, respecting truly empty sheets."""
+    cached = getattr(sheet, "_sep_next_row", None)
+    if cached is not None:
+        return cached
     if (
         sheet.max_row == 1
         and sheet.max_column == 1
@@ -82,18 +87,58 @@ def _append_safe_row(sheet, values, bold=False):
         _set_cell_value(cell, value)
         if bold:
             cell.font = BOLD
+    sheet._sep_next_row = row_idx + 1
+    return row_idx
 
 
 def _append_blank_spacer_row(sheet, height=SPACER_ROW_HEIGHT):
-    """Insert a genuine empty spacer row that advances sheet.max_row reliably.
+    """Insert a genuine empty spacer row that advances row tracking reliably.
 
     openpyxl's ``sheet.append([])`` does NOT advance ``max_row``, which causes the
     next banner row to overwrite the intended visual gap. Writing an explicit cell
     reference with value ``None`` and a fixed row height guarantees a clean blank row.
     """
-    row_idx = sheet.max_row + 1
+    cached = getattr(sheet, "_sep_next_row", None)
+    row_idx = cached if cached is not None else (sheet.max_row + 1)
     sheet.cell(row=row_idx, column=1, value=None)
     sheet.row_dimensions[row_idx].height = height
+    sheet._sep_next_row = row_idx + 1
+    return row_idx
+
+
+def _build_data_row_styles(sheet, p):
+    """Pre-register StyleArray templates once per workbook to avoid per-cell hashing."""
+    styles = {}
+    for is_left in (False, True):
+        for is_zebra in (False, True):
+            for is_text in (False, True):
+                cell = Cell(sheet)
+                cell.border = p["border"]
+                cell.alignment = p["left"] if is_left else p["center"]
+                if is_zebra:
+                    cell.fill = p["zebra_fill"]
+                if is_text:
+                    cell.number_format = "@"
+                styles[(is_left, is_zebra, is_text)] = copy(cell._style)
+    return styles
+
+
+def _append_styled_data_row(
+    sheet, values, col_widths, style_table, left_cols, text_cols, is_zebra, height=19
+):
+    """Append a styled data row in O(cols) time using pre-registered StyleArrays."""
+    row_idx = _next_row_index(sheet)
+    for col_idx, val in enumerate(values, start=1):
+        cell = sheet.cell(row=row_idx, column=col_idx)
+        is_str = isinstance(val, str)
+        cell.value = val
+        if is_str:
+            cell.data_type = "s"
+        col_widths[col_idx - 1] = max(col_widths[col_idx - 1], len(str(val)) + 3)
+        is_text = (col_idx in text_cols) or (is_str and val.startswith(FORMULA_PREFIXES))
+        cell._style = copy(style_table[(col_idx in left_cols, is_zebra, is_text)])
+    sheet.row_dimensions[row_idx].height = height
+    sheet._sep_next_row = row_idx + 1
     return row_idx
 
 
@@ -348,8 +393,7 @@ def timetable_schedule_xlsx(timetable, skipped=(), inputs=None, allocations=None
     ]
     days = sorted({e.date for e in entries})
     if not days:
-        _append_safe_row(sheet, headers, bold=True)
-        hdr_row = sheet.max_row
+        hdr_row = _append_safe_row(sheet, headers, bold=True)
         sheet.row_dimensions[hdr_row].height = 21
         for col_idx in range(1, num_cols + 1):
             c = sheet.cell(row=hdr_row, column=col_idx)
@@ -377,8 +421,7 @@ def timetable_schedule_xlsx(timetable, skipped=(), inputs=None, allocations=None
             f"{day.isoformat()} ({day.strftime('%A')}) — "
             f"{len(day_entries)} exam(s) · {total_students} student seats"
         )
-        _append_safe_row(sheet, [banner_text], bold=True)
-        banner_row = sheet.max_row
+        banner_row = _append_safe_row(sheet, [banner_text], bold=True)
         sheet.merge_cells(start_row=banner_row, start_column=1, end_row=banner_row, end_column=num_cols)
         sheet.row_dimensions[banner_row].height = 22
         for col_idx in range(1, num_cols + 1):
@@ -388,8 +431,7 @@ def timetable_schedule_xlsx(timetable, skipped=(), inputs=None, allocations=None
             c.border = p["border"]
             c.alignment = p["left"]
 
-        _append_safe_row(sheet, headers, bold=True)
-        hdr_row = sheet.max_row
+        hdr_row = _append_safe_row(sheet, headers, bold=True)
         sheet.row_dimensions[hdr_row].height = 21
         for col_idx in range(1, num_cols + 1):
             c = sheet.cell(row=hdr_row, column=col_idx)
@@ -423,8 +465,7 @@ def timetable_schedule_xlsx(timetable, skipped=(), inputs=None, allocations=None
                 f_disp,
                 r_disp,
             ]
-            _append_safe_row(sheet, row_vals)
-            r_idx = sheet.max_row
+            r_idx = _append_safe_row(sheet, row_vals)
             sheet.row_dimensions[r_idx].height = 19
             row_fill = p["zebra_fill"] if row_i % 2 == 1 else None
             for col_idx, val in enumerate(row_vals, start=1):
@@ -453,6 +494,7 @@ def seating_xlsx(timetable, seating):
     # Styled Summary sheet
     summary = workbook.active
     summary.title = "Summary"
+    data_styles = _build_data_row_styles(summary, p)
     summary_col_widths = [18, 18, 10, 14, 16, 17, 16]
 
     _append_safe_row(summary, ["Smart Exam Planner — Seating Plan"])
@@ -481,8 +523,7 @@ def seating_xlsx(timetable, seating):
         ("Total seatings", len(seating)),
     ]
     for idx, (lbl, val) in enumerate(summary_metrics):
-        _append_safe_row(summary, [lbl, val])
-        r = summary.max_row
+        r = _append_safe_row(summary, [lbl, val])
         summary.row_dimensions[r].height = 20
         summary_col_widths[0] = max(summary_col_widths[0], len(str(lbl)) + 3)
         summary_col_widths[1] = max(summary_col_widths[1], len(str(val)) + 3)
@@ -496,8 +537,7 @@ def seating_xlsx(timetable, seating):
                 c.fill = p["zebra_fill"]
 
     _append_blank_spacer_row(summary)
-    _append_safe_row(summary, ["Date", "Students seated"], bold=True)
-    hdr_r = summary.max_row
+    hdr_r = _append_safe_row(summary, ["Date", "Students seated"], bold=True)
     summary.row_dimensions[hdr_r].height = 21
     for col_idx in (1, 2):
         c = summary.cell(row=hdr_r, column=col_idx)
@@ -508,8 +548,7 @@ def seating_xlsx(timetable, seating):
 
     for idx, day in enumerate(days):
         count = sum(1 for s in seating if s.date == day)
-        _append_safe_row(summary, [day.isoformat(), count])
-        r = summary.max_row
+        r = _append_safe_row(summary, [day.isoformat(), count])
         summary.row_dimensions[r].height = 19
         summary_col_widths[0] = max(summary_col_widths[0], len(day.isoformat()) + 3)
         summary_col_widths[1] = max(summary_col_widths[1], len(str(count)) + 3)
@@ -523,8 +562,7 @@ def seating_xlsx(timetable, seating):
 
     # Styled Room Schedule table below Daily Totals
     _append_blank_spacer_row(summary)
-    _append_safe_row(summary, ["Room Schedule"], bold=True)
-    rs_title_row = summary.max_row
+    rs_title_row = _append_safe_row(summary, ["Room Schedule"], bold=True)
     summary.merge_cells(start_row=rs_title_row, start_column=1, end_row=rs_title_row, end_column=7)
     summary.row_dimensions[rs_title_row].height = 24
     for col_idx in range(1, 8):
@@ -535,8 +573,7 @@ def seating_xlsx(timetable, seating):
         c.alignment = p["left"]
 
     room_schedule_headers = ["Date", "Start", "End", "Room", "Course", "Students seated", "Rows used"]
-    _append_safe_row(summary, room_schedule_headers, bold=True)
-    rs_hdr_row = summary.max_row
+    rs_hdr_row = _append_safe_row(summary, room_schedule_headers, bold=True)
     summary.row_dimensions[rs_hdr_row].height = 21
     for col_idx, hdr_text in enumerate(room_schedule_headers, start=1):
         summary_col_widths[col_idx - 1] = max(summary_col_widths[col_idx - 1], len(hdr_text) + 3)
@@ -563,8 +600,7 @@ def seating_xlsx(timetable, seating):
             f"{day.isoformat()} ({day.strftime('%A')}) — "
             f"{len(day_keys)} room-course block(s) · {day_total} student seatings"
         )
-        _append_safe_row(summary, [banner_text], bold=True)
-        day_row = summary.max_row
+        day_row = _append_safe_row(summary, [banner_text], bold=True)
         summary.merge_cells(start_row=day_row, start_column=1, end_row=day_row, end_column=7)
         summary.row_dimensions[day_row].height = 20
         for col_idx in range(1, 8):
@@ -590,8 +626,7 @@ def seating_xlsx(timetable, seating):
                 int(len(grp)),
                 rows_used,
             ]
-            _append_safe_row(summary, row_vals)
-            r_idx = summary.max_row
+            r_idx = _append_safe_row(summary, row_vals)
             summary.row_dimensions[r_idx].height = 19
             for col_idx, val in enumerate(row_vals, start=1):
                 summary_col_widths[col_idx - 1] = max(summary_col_widths[col_idx - 1], len(str(val)) + 3)
@@ -627,8 +662,7 @@ def seating_xlsx(timetable, seating):
                 groups[(seat.start, seat.course_code)].append(seat)
 
         for (start, code), seats in sorted(groups.items()):
-            _append_safe_row(sheet, [f"{code} — {len(seats)} students"], bold=True)
-            grp_row = sheet.max_row
+            grp_row = _append_safe_row(sheet, [f"{code} — {len(seats)} students"], bold=True)
             sheet.row_dimensions[grp_row].height = 20
             for col_idx in range(1, 7):
                 c = sheet.cell(row=grp_row, column=col_idx)
@@ -648,24 +682,21 @@ def seating_xlsx(timetable, seating):
                     str(seat.roll_no),
                     str(seat.name),
                 ]
-                _append_safe_row(sheet, row_vals)
-                r_idx = sheet.max_row
-                sheet.row_dimensions[r_idx].height = 19
-                for col_idx, val in enumerate(row_vals, start=1):
-                    col_widths[col_idx - 1] = max(col_widths[col_idx - 1], len(str(val)) + 3)
-                    c = sheet.cell(row=r_idx, column=col_idx)
-                    c.border = p["border"]
-                    c.alignment = p["left"] if col_idx in (2, 6) else p["center"]
-                    if idx % 2 == 1:
-                        c.fill = p["zebra_fill"]
-                roll_cell = sheet.cell(row=r_idx, column=5)
-                roll_cell.data_type = "s"
-                roll_cell.number_format = "@"  # keep leading zeros (hard rule 6)
+                _append_styled_data_row(
+                    sheet,
+                    row_vals,
+                    col_widths,
+                    data_styles,
+                    left_cols=(2, 6),
+                    text_cols=(5,),
+                    is_zebra=(idx % 2 == 1),
+                )
             _append_blank_spacer_row(sheet)
 
         for idx, width in enumerate(col_widths, start=1):
             sheet.column_dimensions[get_column_letter(idx)].width = min(width, MAX_COL_WIDTH)
-        sheet.auto_filter.ref = f"A1:F{sheet.max_row}"
+        last_row = max(1, getattr(sheet, "_sep_next_row", 2) - 1)
+        sheet.auto_filter.ref = f"A1:F{last_row}"
         _configure_print_landscape(sheet)
 
     return _to_bytes(workbook)
@@ -737,8 +768,7 @@ def seating_room_schedule_xlsx(timetable, seating, inputs=None):
     col_widths = [9, 9, 22, 9, 12, 12, 14, 24, 9, 18]
 
     def _write_header():
-        _append_safe_row(sheet, headers, bold=True)
-        hdr_row = sheet.max_row
+        hdr_row = _append_safe_row(sheet, headers, bold=True)
         sheet.row_dimensions[hdr_row].height = 21
         for col_idx in range(1, num_cols + 1):
             c = sheet.cell(row=hdr_row, column=col_idx)
@@ -779,8 +809,7 @@ def seating_room_schedule_xlsx(timetable, seating, inputs=None):
             f"{day.isoformat()} ({day.strftime('%A')}) — "
             f"{len(day_keys)} room block(s) · {day_total} student seatings"
         )
-        _append_safe_row(sheet, [banner_text], bold=True)
-        banner_row = sheet.max_row
+        banner_row = _append_safe_row(sheet, [banner_text], bold=True)
         sheet.merge_cells(start_row=banner_row, start_column=1, end_row=banner_row, end_column=num_cols)
         sheet.row_dimensions[banner_row].height = 22
         for col_idx in range(1, num_cols + 1):
@@ -816,8 +845,7 @@ def seating_room_schedule_xlsx(timetable, seating, inputs=None):
                 int(len(grp)),
                 rows_used,
             ]
-            _append_safe_row(sheet, row_vals)
-            r_idx = sheet.max_row
+            r_idx = _append_safe_row(sheet, row_vals)
             sheet.row_dimensions[r_idx].height = 19
             for col_idx, val in enumerate(row_vals, start=1):
                 col_widths[col_idx - 1] = max(col_widths[col_idx - 1], len(str(val)) + 3)
@@ -868,6 +896,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
         return (0, fl) if fl is not None else (1, 0)
 
     p = _excel_palette()
+    detail_styles = _build_data_row_styles(workbook.active, p)
     detail_cols = 10
     detail_last_col = get_column_letter(detail_cols)
     detail_headers = [
@@ -884,8 +913,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
     ]
 
     def _write_detail_header_row(sheet):
-        _append_safe_row(sheet, detail_headers, bold=True)
-        hdr_row = sheet.max_row
+        hdr_row = _append_safe_row(sheet, detail_headers, bold=True)
         sheet.row_dimensions[hdr_row].height = 21
         for col_idx in range(1, detail_cols + 1):
             c = sheet.cell(row=hdr_row, column=col_idx)
@@ -902,8 +930,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
         for b_id in sorted(by_building, key=_natural_key):
             b_name = building_names.get(b_id, "")
             b_banner = f"Building {b_id} — {b_name}" if b_name else f"Building {b_id}"
-            _append_safe_row(sheet, [b_banner], bold=True)
-            b_row = sheet.max_row
+            b_row = _append_safe_row(sheet, [b_banner], bold=True)
             sheet.merge_cells(start_row=b_row, start_column=1, end_row=b_row, end_column=detail_cols)
             sheet.row_dimensions[b_row].height = 22
             for col_idx in range(1, detail_cols + 1):
@@ -945,8 +972,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
                         f"Room {b_id}-{r_id} — "
                         f"{len(room_seats)} student(s) ({courses_str})"
                     )
-                _append_safe_row(sheet, [sub_banner], bold=True)
-                sub_row = sheet.max_row
+                sub_row = _append_safe_row(sheet, [sub_banner], bold=True)
                 sheet.merge_cells(
                     start_row=sub_row, start_column=1, end_row=sub_row, end_column=detail_cols
                 )
@@ -979,21 +1005,15 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
                         str(seat.roll_no),
                         str(seat.name),
                     ]
-                    _append_safe_row(sheet, row_vals)
-                    r_idx = sheet.max_row
-                    sheet.row_dimensions[r_idx].height = 19
-                    for col_idx, val in enumerate(row_vals, start=1):
-                        col_widths[col_idx - 1] = max(
-                            col_widths[col_idx - 1], len(str(val)) + 3
-                        )
-                        c = sheet.cell(row=r_idx, column=col_idx)
-                        c.border = p["border"]
-                        c.alignment = p["left"] if col_idx in (5, 6, 10) else p["center"]
-                        if idx % 2 == 1:
-                            c.fill = p["zebra_fill"]
-                    roll_cell = sheet.cell(row=r_idx, column=9)
-                    roll_cell.data_type = "s"
-                    roll_cell.number_format = "@"
+                    _append_styled_data_row(
+                        sheet,
+                        row_vals,
+                        col_widths,
+                        detail_styles,
+                        left_cols=(5, 6, 10),
+                        text_cols=(9,),
+                        is_zebra=(idx % 2 == 1),
+                    )
 
                 _append_blank_spacer_row(sheet)
 
@@ -1023,8 +1043,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
                 f"{day.isoformat()} ({day.strftime('%A')}) — "
                 f"{len(day_seats)} student seatings"
             )
-            _append_safe_row(plan_sheet, [date_banner], bold=True)
-            d_row = plan_sheet.max_row
+            d_row = _append_safe_row(plan_sheet, [date_banner], bold=True)
             plan_sheet.merge_cells(
                 start_row=d_row, start_column=1, end_row=d_row, end_column=detail_cols
             )
@@ -1114,8 +1133,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
         ("Total seatings", len(seats)),
     ]
     for idx, (lbl, val) in enumerate(summary_metrics):
-        _append_safe_row(summary, [lbl, val])
-        r = summary.max_row
+        r = _append_safe_row(summary, [lbl, val])
         summary.row_dimensions[r].height = 20
         summary_col_widths[0] = max(summary_col_widths[0], len(str(lbl)) + 3)
         summary_col_widths[1] = max(summary_col_widths[1], len(str(val)) + 3)
@@ -1129,8 +1147,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
                 c.fill = p["zebra_fill"]
 
     _append_blank_spacer_row(summary)
-    _append_safe_row(summary, ["Date", "Students seated"], bold=True)
-    hdr_r = summary.max_row
+    hdr_r = _append_safe_row(summary, ["Date", "Students seated"], bold=True)
     summary.row_dimensions[hdr_r].height = 21
     for col_idx in (1, 2):
         c = summary.cell(row=hdr_r, column=col_idx)
@@ -1141,8 +1158,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
 
     for idx, day in enumerate(days):
         count = sum(1 for s in seats if s.date == day)
-        _append_safe_row(summary, [day.isoformat(), count])
-        r = summary.max_row
+        r = _append_safe_row(summary, [day.isoformat(), count])
         summary.row_dimensions[r].height = 19
         summary_col_widths[0] = max(summary_col_widths[0], len(day.isoformat()) + 3)
         summary_col_widths[1] = max(summary_col_widths[1], len(str(count)) + 3)
@@ -1156,8 +1172,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
 
     # Room Schedule grouped & sorted by Date -> Building -> Floor -> Room
     _append_blank_spacer_row(summary)
-    _append_safe_row(summary, ["Room Schedule"], bold=True)
-    rs_title_row = summary.max_row
+    rs_title_row = _append_safe_row(summary, ["Room Schedule"], bold=True)
     summary.merge_cells(
         start_row=rs_title_row, start_column=1, end_row=rs_title_row, end_column=summary_cols
     )
@@ -1182,8 +1197,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
         "Students seated",
         "Rows used",
     ]
-    _append_safe_row(summary, rs_headers, bold=True)
-    rs_hdr_row = summary.max_row
+    rs_hdr_row = _append_safe_row(summary, rs_headers, bold=True)
     summary.row_dimensions[rs_hdr_row].height = 21
     for col_idx, hdr_text in enumerate(rs_headers, start=1):
         summary_col_widths[col_idx - 1] = max(summary_col_widths[col_idx - 1], len(hdr_text) + 3)
@@ -1217,8 +1231,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
             f"{day.isoformat()} ({day.strftime('%A')}) — "
             f"{len(day_keys)} room-course block(s) · {day_total} student seatings"
         )
-        _append_safe_row(summary, [banner_text], bold=True)
-        day_row = summary.max_row
+        day_row = _append_safe_row(summary, [banner_text], bold=True)
         summary.merge_cells(
             start_row=day_row, start_column=1, end_row=day_row, end_column=summary_cols
         )
@@ -1255,8 +1268,7 @@ def seating_detailed_xlsx(timetable, seating, inputs=None):
                 int(len(grp)),
                 rows_used,
             ]
-            _append_safe_row(summary, row_vals)
-            r_idx = summary.max_row
+            r_idx = _append_safe_row(summary, row_vals)
             summary.row_dimensions[r_idx].height = 19
             for col_idx, val in enumerate(row_vals, start=1):
                 summary_col_widths[col_idx - 1] = max(
