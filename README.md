@@ -196,22 +196,3 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 | PII-free JSON job logging | `cloud.logging_setup.JobLogger` | `tests/test_jobs_layer.py::test_end_to_end_timetable_and_seating_jobs_with_clean_logs` |
 | Single worker guard & health strings | `cloud.worker.start_worker_once`, `LocalWorker.health` | `tests/test_jobs_layer.py::test_single_worker_guard_and_health_strings` |
 | UI quick calls vs queued Generate & `?run=` restore | `cloud.jobs`, `app.py`, `pages/1..5` | `tests/test_jobs_layer.py::test_quick_calls_do_not_enqueue_and_core_stays_clean`, `tests/test_ui.py::test_sample_data_end_to_end_queued_both_tools_and_run_restore` |
-
----
-
-## Viva Cheat Sheet — AI & Architecture
-
-1. **Why model both tools as Constraint Satisfaction Problems (CSPs)?**
-   Both timetable scheduling (variables = courses, domains = `(date, session)` slots) and seating arrangement (variables = `(session, room)` pairs, domains = valid room course-tuple allocations) are finite discrete assignments governed by strict hard rules (`T1`–`T4`, `S1`–`S6`). Formulating them as CSPs cleanly separates declarative constraint checking from search strategy, making completeness, infeasibility proofs, and verification explicit.
-
-2. **MRV + Forward Checking vs Plain Backtracking:**
-   Plain backtracking visits variables in a fixed order and detects conflicts only after assigning variables, leading to exponential thrashing on tight instances (for example, `plain` times out on 250- and 500-student seating in our benchmark). **MRV (Minimum Remaining Values)** always picks the most constrained variable next (fewest legal slots or fewest feasible room patterns), failing fast on bottlenecks, while **Forward Checking** prunes conflicting values from unassigned neighbors immediately after each step. Combined with branch-and-bound on the T5 cost, MRV + FC finds optimal or near-optimal plans orders of magnitude faster.
-
-3. **Why a Genetic Algorithm (GA), and why can it never return `proven_infeasible`?**
-   Backtracking explores systematically, whereas a GA searches globally across a population of 100 complete candidate assignments using tournament selection (`k=3`), uniform crossover (`0.90`), mutation (`0.20`), and elitism (`2`). By comparing fitness lexicographically as `(hard_violations, soft_cost)`, the GA repairs hard constraints first and then trades off soft objectives (such as packing seating into fewer rooms: 18 vs 21 at 500 students). Because a GA is stochastic and incomplete—it samples rather than exhausting the search space—timing out only proves it found no solution within the budget (`limit_reached`), never that no solution exists (`proven_infeasible`).
-
-4. **How does the independent verifier prove correctness?**
-   `core/verifier.py` imports **only the Python standard library and pandas**—never `core/decoder.py`, `core/sessions.py`, or any solver. It recomputes session windows, capacities, accessibility, row gaps, alternating courses, and student name ordering directly from the raw inputs. A plan is accepted and exported **only if the verifier returns zero violations**; if a solver and the verifier ever disagree, the verifier always wins.
-
-5. **Why use a job queue and background worker even in LOCAL mode?**
-   Running a CSP solver inside a Streamlit rerun blocks the UI thread and breaks live status/progress feedback. Submitting `Generate` requests to a SQLite-backed `JobQueue` processed by a single daemon `LocalWorker` keeps the UI responsive via 1-second `st.fragment` polling, prevents overlapping CPU-heavy solves from thrashing the laptop, records full `Run History` with `?run=` restore, and establishes clean `Storage`/`Database`/`JobQueue` seams for future cloud deployment without rewriting `core/` or `pages/`.
