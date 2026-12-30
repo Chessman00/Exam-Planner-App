@@ -27,13 +27,13 @@ HOW_IT_WORKS = {
 HOW_IT_WORKS_STEPS = [
     ("1. Add your exam files or try the demo", "Download ready-made spreadsheet templates or click Load sample data to explore right away."),
     ("2. Build & check automatically", "Press Generate and the planner picks the best method for your data and verifies every rule."),
-    ("3. Edit by day & download", "Adjust any day directly in the tables if needed, then download Excel, CSV, or visual PDF reports."),
+    ("3. Edit by day & download", "Adjust any day directly in the tables if needed, then download verified Excel and visual PDF reports (timetable CSV is also available via the API)."),
 ]
 
 QUICK_START = [
     "1. Click Load sample data to try both tools immediately, or follow the 7 guided steps with your own spreadsheet (CSV) files.",
     "2. Complete each step and click its main save button; a green confirmation unlocks Next.",
-    "3. On step 7 review or edit the verified schedule and download your Excel, CSV, or PDF files.",
+    "3. On step 7 review or edit the verified schedule and download your Excel and PDF files (timetable CSV is also available via the API).",
 ]
 
 SEATING_EXCEL_SHEETS = (
@@ -239,12 +239,12 @@ HOME_SAMPLE_DONE = "Sample data loaded into both tools."
 HOME_SAMPLE_ALREADY = "Sample data is already loaded."
 HOME_TOOL_CARDS = {
     "timetable": (
-        "&#128197;",
+        "",
         "Timetable Scheduler",
         "Pick exam dates, courses, and rooms to build a clash-free timetable and adjust days interactively.",
     ),
     "seating": (
-        "&#129681;",
+        "",
         "Seating Arrangement",
         "Assign every student a numbered seat with empty-row spacing, visual room maps, and ground-floor access.",
     ),
