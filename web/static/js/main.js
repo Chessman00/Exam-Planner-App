@@ -11,6 +11,10 @@ import { renderSeatingView, restoreSeatingRun } from './seating.js';
 import { renderTimetableView, restoreTimetableRun } from './timetable.js';
 import { esc, promptLoadSample, showToast } from './ui.js';
 
+const ICON_SUN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2.5" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21.5"/><line x1="4.9" y1="4.9" x2="6.7" y2="6.7"/><line x1="17.3" y1="17.3" x2="19.1" y2="19.1"/><line x1="2.5" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21.5" y2="12"/><line x1="4.9" y1="19.1" x2="6.7" y2="17.3"/><line x1="17.3" y1="6.7" x2="19.1" y2="4.9"/></svg>';
+const ICON_MOON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+const ICON_ALERT = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 2.2 18a1.6 1.6 0 0 0 1.4 2.4h16.8a1.6 1.6 0 0 0 1.4-2.4L13.7 3.9a1.6 1.6 0 0 0-2.8 0z"/><line x1="12" y1="9" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+
 function applyTheme(themeName) {
   const root = document.documentElement;
   if (themeName === 'dark') {
@@ -20,7 +24,7 @@ function applyTheme(themeName) {
   }
   localStorage.setItem('sep_theme', themeName);
   document.querySelectorAll('.theme-icon').forEach((el) => {
-    el.innerHTML = themeName === 'dark' ? '&#9728;' : '&#9790;';
+    el.innerHTML = themeName === 'dark' ? ICON_SUN : ICON_MOON;
   });
   document.querySelectorAll('.theme-label').forEach((el) => {
     el.textContent = themeName === 'dark' ? 'Light mode' : 'Dark mode';
@@ -76,7 +80,7 @@ function updateStatusBar(status) {
   const showWorkerAlert = health.healthy === false;
   if (showWorkerAlert) {
     workerPill.hidden = false;
-    workerPill.innerHTML = `&#9888; Worker: ${esc(health.status || 'unhealthy')} — View System Status`;
+    workerPill.innerHTML = `${ICON_ALERT} Worker: ${esc(health.status || 'unhealthy')} — View System Status`;
   } else {
     workerPill.hidden = true;
   }

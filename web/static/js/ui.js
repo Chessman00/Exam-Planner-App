@@ -120,14 +120,19 @@ export function formatDateWithWeekday(iso) {
   return { weekday, shortDay };
 }
 
+const SVG_CHECK = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+const SVG_STOP = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/></svg>';
+const SVG_WARN = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 2.2 18a1.6 1.6 0 0 0 1.4 2.4h16.8a1.6 1.6 0 0 0 1.4-2.4L13.7 3.9a1.6 1.6 0 0 0-2.8 0z"/><line x1="12" y1="9" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+const SVG_INFO = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
+
 export function severityBadge(kind, code) {
   const map = {
-    hard: { cls: 'badge-hard', icon: '&#9940;', text: 'Error' },
-    error: { cls: 'badge-hard', icon: '&#9940;', text: 'Error' },
-    soft: { cls: 'badge-soft', icon: '&#9888;', text: 'Warning' },
-    warning: { cls: 'badge-soft', icon: '&#9888;', text: 'Warning' },
-    info: { cls: 'badge-info', icon: '&#8505;', text: 'Info' },
-    ok: { cls: 'badge-ok', icon: '&#10003;', text: 'OK' },
+    hard: { cls: 'badge-hard', icon: SVG_STOP, text: 'Error' },
+    error: { cls: 'badge-hard', icon: SVG_STOP, text: 'Error' },
+    soft: { cls: 'badge-soft', icon: SVG_WARN, text: 'Warning' },
+    warning: { cls: 'badge-soft', icon: SVG_WARN, text: 'Warning' },
+    info: { cls: 'badge-info', icon: SVG_INFO, text: 'Info' },
+    ok: { cls: 'badge-ok', icon: SVG_CHECK, text: 'OK' },
   };
   const m = map[kind] || map.info;
   return `<span class="badge ${m.cls}">${m.icon} ${esc(code || 'INFO')} ${m.text}</span>`;
@@ -142,7 +147,7 @@ export function renderStepper(currentStep, stepsMeta, validMap) {
       let stateText = 'Upcoming';
       if (num < currentStep) {
         cls = 'step-done';
-        symbol = '&#10003;';
+        symbol = SVG_CHECK;
         stateText = 'Done';
       } else if (num === currentStep) {
         cls = 'step-current';
@@ -315,7 +320,7 @@ export function renderDayFilterBar({
     ...days.map((d) => {
       const { weekday } = formatDateWithWeekday(d);
       const cnt = Number(countsByDay[d] || 0);
-      const flag = alerts.has(d) ? ' ⚠' : '';
+      const flag = alerts.has(d) ? ' [attention]' : '';
       return `<option value="${esc(d)}" ${selectedDay === d ? 'selected' : ''}>${esc(d)} (${esc(weekday)}) — ${cnt} ${esc(countUnit)}${flag}</option>`;
     }),
     ...(includeAll
@@ -425,7 +430,7 @@ export function renderCalendarGrid(entries, colors, options = {}) {
               const c = colors[e.course_code] || {
                 bg: '#E69F00',
                 fg: '#000000',
-                border: '1px solid #0F172A',
+                border: '1px solid #1B1917',
               };
               const sec = String(e.section || sectionMap[e.course_code] || '').trim();
               const alloc = allocMap[e.course_code] || {};
@@ -496,7 +501,7 @@ export function renderRoomSeatMap({ roomMeta, seats, blockedPositions, colors, h
         const st = colors[seat.course_code] || {
           bg: '#E69F00',
           fg: '#000000',
-          border: '1px solid #0F172A',
+          border: '1px solid #1B1917',
         };
         const sec = String(courseSections[seat.course_code] || '').trim();
         // Visual rule: show Course + Section; intentionally omit Teacher.
@@ -683,7 +688,7 @@ export function initNumberSteppers(container) {
 }
 
 function _uploadSvgIcon() {
-  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
 }
 
 export function getDropzoneFiles(id) {
@@ -735,7 +740,7 @@ export function renderDropzone({
         )
         .join('')
     : loadedText
-    ? `<span class="file-chip file-chip-loaded">&#10003; ${esc(loadedText)}</span>`
+    ? `<span class="file-chip file-chip-loaded">${SVG_CHECK} ${esc(loadedText)}</span>`
     : '';
 
   let expectedHtml = '';
@@ -752,7 +757,7 @@ export function renderDropzone({
     const pills = expectedCodes
       .map((code) => {
         const ok = matched.has(String(code).toUpperCase());
-        return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? '&#10003; ' : ''}${esc(code)}</span>`;
+        return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? `${SVG_CHECK} ` : ''}${esc(code)}</span>`;
       })
       .join('');
     expectedHtml = `
@@ -825,7 +830,7 @@ export function initDropzones(container) {
           .join('');
       } else if (loadedText) {
         chipsBox.hidden = false;
-        chipsBox.innerHTML = `<span class="file-chip file-chip-loaded">&#10003; ${esc(loadedText)}</span>`;
+        chipsBox.innerHTML = `<span class="file-chip file-chip-loaded">${SVG_CHECK} ${esc(loadedText)}</span>`;
       } else {
         chipsBox.hidden = true;
         chipsBox.innerHTML = '';
@@ -845,7 +850,7 @@ export function initDropzones(container) {
         expectedList.innerHTML = expectedCodes
           .map((code) => {
             const ok = matched.has(String(code).toUpperCase());
-            return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? '&#10003; ' : ''}${esc(code)}</span>`;
+            return `<span class="dz-course-pill ${ok ? 'matched' : ''}">${ok ? `${SVG_CHECK} ` : ''}${esc(code)}</span>`;
           })
           .join('');
       }
