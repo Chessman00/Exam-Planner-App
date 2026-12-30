@@ -240,7 +240,7 @@ export async function renderHistoryView(container) {
 
       outlet.innerHTML = `
         <div class="table-scroll table-scroll-bounded table-scroll-bounded-tall">
-          <table class="data-table">
+          <table class="data-table rh-table">
             <thead>
               <tr>
                 <th>Run ID</th><th>Tool</th><th>Method</th><th>Status</th><th>Outcome</th>
@@ -345,7 +345,7 @@ export async function renderStatusView(container) {
         .join('');
 
       outlet.innerHTML = `
-        ${renderKpiCards(kpis)}
+        ${renderKpiCards(kpis, 'kpi-grid-4')}
         <div class="card">
           <h3>Jobs by status</h3>
           <div class="table-scroll">

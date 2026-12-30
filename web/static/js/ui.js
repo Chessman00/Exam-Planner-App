@@ -368,9 +368,10 @@ export function renderDayFilterBar({
   `;
 }
 
-export function renderKpiCards(items) {
+export function renderKpiCards(items, gridClass = '') {
+  const cls = gridClass ? `kpi-grid ${esc(gridClass)}` : 'kpi-grid';
   return `
-    <div class="kpi-grid">
+    <div class="${cls}">
       ${items
         .map(([label, val, opts = {}]) => {
           const titleAttr = opts && opts.title ? ` title="${esc(opts.title)}"` : '';
