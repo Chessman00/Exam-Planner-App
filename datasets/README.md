@@ -41,7 +41,7 @@ If running standalone instead of using **Send to Seating**:
 1. **Step 1 (Timetable):** Upload a verified timetable `.csv` or `.xlsx` matching the dataset's courses.
 2. **Step 2 (Campus):** Upload `buildings.csv`, `rooms.csv`, and `blocked.csv`.
 3. **Step 3 (Students & attendance):** Upload `students.csv` and all `attendance_*.csv` files.
-4. **Step 4–7:** Keep `gap = 1` and `max_courses_per_room = 2`, click **Generate all sessions**, and download the verified Excel/PDF seat maps.
+4. **Step 4–7:** Keep `gap = 1` and `max_courses_per_room = 2` to match the verified reference table above (note: the web UI defaults to `gap = 0` and `col_gap = 1`), click **Generate all sessions**, and download the verified Excel/PDF seat maps.
 
 ---
 

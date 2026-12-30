@@ -54,7 +54,7 @@ seating.xlsx contains three kinds of sheet in order: (1) 'Room schedule' — one
 6. **Generate all sessions** — Submit one queued job to solve and verify every session together.
    Nothing is released unless every session passes independent verification (V1–V11).
 7. **Review verification and download** — Browse room seat maps and day-broken Room schedule / editable Student seats tables, then download verified files.
-   Only verified runs offer seating_YYYY-MM-DD.xlsx and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.
+   Only verified runs offer room_schedule_YYYY-MM-DD.xlsx, seating_YYYY-MM-DD.xlsx, and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.
 
 ## Outcomes
 
@@ -70,7 +70,7 @@ seating.xlsx contains three kinds of sheet in order: (1) 'Room schedule' — one
 - **Waiting period**: Minutes between two consecutive sessions for invigilators to clear and reset rooms.
 - **Clash**: A timetable rule break. The planner lists the exam, rule, and every valid slot; you pick a slot or skip it.
 - **Flagged student**: A student who needs floor 0 of a building with a ramp and medical assistance. Used internally, never exported.
-- **Empty-row gap**: Number of unoccupied rows between consecutive occupied rows in a room (0–5, default 1).
+- **Empty-row gap**: Number of unoccupied rows between consecutive occupied rows in a room (0–5; web UI default 0 for front-row seating, solver default 1).
 - **Verified plan**: A plan rechecked from cleaned inputs by an independent verifier with zero violations.
 - **Queue**: Waiting list of Generate jobs stored locally in SQLite so the worker processes them in order without freezing the UI.
 - **Worker**: Single local background thread that claims queued jobs, heartbeats while solving, verifies results, and saves outputs.

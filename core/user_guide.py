@@ -52,7 +52,7 @@ GLOSSARY = {
     "Waiting period": "Minutes between two consecutive sessions for invigilators to clear and reset rooms.",
     "Clash": "A timetable rule break. The planner lists the exam, rule, and every valid slot; you pick a slot or skip it.",
     "Flagged student": "A student who needs floor 0 of a building with a ramp and medical assistance. Used internally, never exported.",
-    "Empty-row gap": "Number of unoccupied rows between consecutive occupied rows in a room (0–5, default 1).",
+    "Empty-row gap": "Number of unoccupied rows between consecutive occupied rows in a room (0–5; web UI default 0 for front-row seating, solver default 1).",
     "Verified plan": "A plan rechecked from cleaned inputs by an independent verifier with zero violations.",
     "Queue": "Waiting list of Generate jobs stored locally in SQLite so the worker processes them in order without freezing the UI.",
     "Worker": "Single local background thread that claims queued jobs, heartbeats while solving, verifies results, and saves outputs.",
@@ -167,7 +167,7 @@ SEATING_STEPS = [
         "title": "Review verification and download",
         "short": "Review",
         "explain": "Browse room seat maps and day-broken Room schedule / editable Student seats tables, then download verified files.",
-        "meaning": "Only verified runs offer seating_YYYY-MM-DD.xlsx and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.",
+        "meaning": "Only verified runs offer room_schedule_YYYY-MM-DD.xlsx, seating_YYYY-MM-DD.xlsx, and seating_YYYY-MM-DD.pdf. Failed or unverified runs show the reason and no download.",
     },
 ]
 
@@ -202,7 +202,7 @@ HELP = {
     "time_limit": ("Maximum solver runtime in seconds (5–600).", "Example: 60"),
     "seed": ("Random seed for reproducible GA runs.", "Example: 42"),
     "timetable_file": ("timetable.csv (course_code, date, start_time) or timetable.xlsx.", "Example: timetable.csv"),
-    "gap": ("Empty rows between consecutive occupied rows (0–5).", "Example: 1"),
+    "gap": ("Empty rows between consecutive occupied rows (0–5; web UI default 0, solver default 1).", "Example: 0 or 1"),
     "max_courses_per_room": ("Maximum courses sharing one room in a session (1–4).", "Example: 2"),
     "source": ("Reuse the scheduler's timetable or upload one.", "Example: Use timetable from Timetable Scheduler"),
     "clash_choice": ("Pick a valid slot or skip this exam.", "Example: 2027-01-12, session 2"),

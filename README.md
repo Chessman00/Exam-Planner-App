@@ -1,6 +1,6 @@
 # Smart Exam Planner
 
-A local, offline-capable Streamlit application for university exam scheduling and room seating. Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), checked by an **independent verifier**, and executed via a **local job queue and background worker**.
+A local, offline-capable web application built with a **Starlette/Uvicorn ASGI backend** and a **vanilla HTML/CSS/JS single-page frontend** for university exam scheduling and room seating. Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), verified by an **independent verifier**, and executed via a **SQLite local job queue and background worker**. Excel (`.xlsx`), CSV, and visual PDF reports are generated only for verified plans.
 
 ---
 
@@ -10,10 +10,71 @@ A local, offline-capable Streamlit application for university exam scheduling an
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-streamlit run app.py
+python server.py
 ```
 
-Open the local URL printed by Streamlit (default `http://localhost:8501`). Press **Load sample data** on the home page to try both tools immediately without uploading files.
+Or run Uvicorn directly:
+
+```bash
+uvicorn server:app --host 0.0.0.0 --port 8000
+```
+
+Open `http://127.0.0.1:8000` in your browser. Click **Try Interactive Sample Demo** or **Load sample data** to explore both tools immediately without uploading files.
+
+### Environment Variables (Optional)
+
+No `.env` file is required in local mode. Copy `.env.example` to `.env` if you want to override defaults (`HOST`, `PORT`, `PUBLIC_DEMO`, `TIMEZONE`, `DB_PATH`, `RUNS_DIR`, `LOG_DIR`, `MAX_UPLOAD_MB`, worker heartbeat/timeout settings).
+
+### Run with Docker
+
+```bash
+docker compose up --build
+```
+
+The container serves the app on `http://127.0.0.1:8000` with persistent SQLite, runs, and logs stored in the `planner_data` volume, `PUBLIC_DEMO=true` for per-browser Run History isolation, and a built-in `/api/health` healthcheck.
+
+---
+
+## Features & Tools
+
+The SPA (`web/static/index.html`) provides six views routed via URL hash:
+
+- **Home (`#home`)** — Overview, quick start, tool launcher cards, and one-click sample dataset loader.
+- **Timetable Scheduler (`#timetable`)** — 7-step guided wizard:
+  1. Exam dates (with weekday/weekend selection and timezone-aware past-date warnings)
+  2. Daily start, end, and waiting period (with live session preview and Advanced `alpha`/`beta` preferences)
+  3. Courses and durations (editable table with optional `section`/`teacher_name`, or `courses.csv` upload)
+  4. Students, attendance, and campus CSV uploads (with explicit **Formatting fixes** confirmation before cleaning applies)
+  5. Seating-gap/room-sharing settings and readiness check
+  6. Queued **Generate** job (Auto, Plain, MRV + FC, or GA) or upload an existing timetable to inspect clashes
+  7. Review verified calendar grid with venue badges, **Exam schedule** & **Room allocation** tabs, clash repair (pick valid slot or skip), **Send to Seating** handoff, and verified downloads (`timetable_schedule_YYYY-MM-DD.xlsx` and `timetable_YYYY-MM-DD.pdf`; API also supports `xlsx` and `csv`).
+- **Seating Arrangement (`#seating`)** — 7-step guided wizard:
+  1. Reuse the scheduler's verified timetable via **Send to Seating** or upload a timetable `.csv`/`.xlsx`
+  2. Campus files (`buildings.csv`, `rooms.csv`, optional `blocked.csv`)
+  3. Students and per-course `attendance_<course_code>.csv` files
+  4. Settings (web UI defaults to **gap = 0** front-row seating and **column gap = 1** with up to 2 courses per room; solver functions default to `gap=1, col_gap=0`)
+  5. Readiness check and method recommendation
+  6. Queued **Generate all sessions** job (all-or-nothing independent verification across every session)
+  7. Review interactive **Room seat map** with **Building / Floor / Room** filters, day-broken **Room schedule** and searchable **Student seats** tabs, and verified downloads (`room_schedule_YYYY-MM-DD.xlsx`, `seating_YYYY-MM-DD.xlsx`, and `seating_YYYY-MM-DD.pdf`).
+- **Run History (`#history`)** — Metadata-only history table with tool/status filters, run restore links, and resubmit-as-new-run for failed/dead-lettered jobs. Scoped per anonymous browser session when `PUBLIC_DEMO=true`.
+- **System Status (`#status`)** — Live queue length, worker health, job status counts, success rate, and average wait/solve durations.
+- **User Guide (`#guide`)** — In-app manual rendered from `core/user_guide.py` (matches `USER_MANUAL.md`).
+
+All UI assets and fonts are served offline from `/static` and locally bundled `.woff2` files in `assets/fonts/` with zero external CDN requests.
+
+---
+
+## Sample & University Datasets
+
+| Location | Students | Courses | Buildings / Rooms | Blocked Seats | Purpose |
+|---|---:|---:|---:|---:|---|
+| `sample_data/` | 60 | 6 | 2 / 3 | 10 | Clean demo CSVs + `settings.json` loaded by **Load sample data** (4.1 KB) |
+| `sample_data/messy/` | 60 | 6 | 2 / 3 | 10 | Intentionally messy formatting variant for testing `clean_all` confirmation (4.1 KB) |
+| `datasets/university_1500/` | 1,500 | 18 | 3 / 22 | 72 | 3 programmes (`CS/SE/AI 101–302`), includes fully blocked row (142.8 KB) |
+| `datasets/university_1800_cross_electives/` | 1,800 | 20 | 4 / 26 | 84 | Core courses + cross-programme electives `HUM101` and `MGT201` (171.1 KB) |
+| `datasets/university_2000/` | 2,000 | 24 | 4 / 30 | 101 | 4 programmes (`CS/SE/AI/DS 101–302`), 4 buildings (190.3 KB) |
+
+See [`datasets/README.md`](datasets/README.md) for upload steps, `settings.json` windows, verified reference timings, and academic benchmark comparisons.
 
 ---
 
@@ -31,7 +92,9 @@ For optional dev tools (Playwright screenshot capture & coverage): `pip install 
 
 ---
 
-## Benchmark & Load Test Results
+## Benchmark & Load Test Results (Prior Recorded Runs)
+
+> The tables below are **existing recorded results from prior runs** of `experiments/benchmark.py` and `experiments/load_test.py`, preserved for reference. Generated plots are written to `experiments/plots/` when those scripts are run (git-ignored).
 
 ### Multi-Size Benchmark (`50, 100, 250, 500` students, `1` seed, `10s` time limit, queued execution)
 
@@ -62,8 +125,6 @@ For optional dev tools (Playwright screenshot capture & coverage): `pip install 
 | Seating | 500 | `mrv_fc` | 100% | 0.167 | 1.012 | – | – | 21.0 | 0.444 |
 | Seating | 500 | `ga` | 100% | 0.143 | 4.186 | – | – | 18.0 | 0.506 |
 
-Plots are saved in `experiments/plots/` (`scheduler_success_rate.png`, `scheduler_mean_time.png`, `scheduler_exam_days.png`, `scheduler_two_in_a_day.png`, `seating_success_rate.png`, `seating_mean_time.png`, `seating_rooms_used.png`, `seating_seat_utilisation.png`, `queue_wait_vs_solve_time.png`).
-
 ### Concurrent Load Test (`10` concurrent jobs, `50` students)
 
 | Metric | Value |
@@ -75,39 +136,43 @@ Plots are saved in `experiments/plots/` (`scheduler_success_rate.png`, `schedule
 | Mean solve time | `0.521 s` |
 | Mean total latency (p95) | `2.619 s` (`5.794 s`) |
 
-Plot saved to `experiments/plots/load_test_latency.png`.
-
 ---
 
 ## File Inventory
 
-### Top Level
-* `app.py` — Home page with inline-SVG hero, tool cards, 3-step guide, quick start, and Load sample data dialog.
-* `ui_components.py` — Shared Streamlit UI components bridging `app.py` / `pages/` to `cloud/jobs.py` (bundled font-face, sidebar, status bar, stepper, dialogs, DataFrame tables).
-* `requirements.txt` — Pinned Python runtime dependencies (`streamlit`, `pandas`, `openpyxl`, `matplotlib`, `pytest`).
-* `requirements-dev.txt` — Optional development dependencies (`playwright`, `pytest-cov`).
-* `pytest.ini` — Pytest root path and `tests/` test discovery config.
-* `.env.example` — Template documenting all `LOCAL` mode environment variables.
+Every tracked file group in this repository:
+
+### Top Level & Deployment
+* `server.py` — ASGI entrypoint creating the Starlette app and running Uvicorn (`HOST`/`PORT`).
+* `Dockerfile` — Python 3.11-slim container image with persistent `/app/data` paths and `/api/health` healthcheck.
+* `docker-compose.yml` — Single-service deployment binding port `8000` with `planner_data` volume and `PUBLIC_DEMO=true`.
+* `.dockerignore` — Excludes caches, venvs, local DB/logs/runs, and dev artifacts from Docker builds.
+* `.env.example` — Template documenting all `LOCAL` mode, server, and `PUBLIC_DEMO` environment variables.
 * `.gitignore` — Excludes caches, `.venv/`, `.env`, SQLite DB, runtime logs/outputs, and generated experiment outputs.
-* `.streamlit/config.toml` — Indigo theme tokens, `showSidebarNavigation = false`, `maxUploadSize = 10`, `enableXsrfProtection = true`, `gatherUsageStats = false`.
-* `README.md` — Project overview, setup/run commands, benchmark/load results, file inventory, rule-to-test map, and viva cheat sheet.
-* `ARCHITECTURE.md` — Mermaid architecture diagram, viva overview, and `Storage`/`Database`/`JobQueue` extension seam.
-* `SECURITY.md` — Local-mode security posture (uploads, path safety, XSRF, formula injection, PII-free logs).
-* `USER_MANUAL.md` — Printable manual generated directly from `core/user_guide.py` by `experiments/generate_manual.py`.
-* `SPEC.md` / `EXAM_PLANNER_APP_PROMPT.md` — Authoritative project specification.
-* `PROGRESS.md` — Phase-by-phase build log, bug fixes, and test counts.
-* `CHANGELOG.md` / `CLAUDE.md` / `PHASE_PROMPTS.md` — Baseline history and development workflow notes.
+* `pytest.ini` — Pytest `pythonpath = .` and `tests/` discovery config.
+* `requirements.txt` — Pinned runtime/test dependencies (`starlette`, `uvicorn`, `python-multipart`, `pandas`, `openpyxl`, `matplotlib`, `pytest`).
+* `requirements-dev.txt` — Optional dev dependencies (`playwright`, `pytest-cov`).
+* `README.md` — Project overview, run/Docker commands, features, datasets, prior benchmarks, file inventory, and rule-to-test map.
+* `ARCHITECTURE.md` — Mermaid architecture diagram, layer separation overview, and `Storage`/`Database`/`JobQueue` extension seam.
+* `SECURITY.md` — Local/demo security posture (headers, upload limits, path safety, session isolation, formula escaping, PII-free logs).
+* `USER_MANUAL.md` — Printable manual generated from `core/user_guide.py` by `experiments/generate_manual.py`.
 
-### Pages (`pages/`)
-* `pages/1_Timetable_Scheduler.py` — 7-step queued Timetable Scheduler wizard, readiness warnings, live polling, clash fixing, `?run=` restore, and verified downloads.
-* `pages/2_Seating_Arrangement.py` — 7-step queued Seating Arrangement wizard, handoff adoption, live polling, HTML/CSS room seat map, and verified download.
-* `pages/3_Run_History.py` — Metadata-only Run History table with filters, `?run=` links, and resubmit-as-new-run for dead-lettered/failed jobs.
-* `pages/4_System_Status.py` — Live queue length, worker health, job status counts, success rate, and average wait/solve durations.
-* `pages/5_User_Guide.py` — Printable in-app manual rendered from `core/user_guide.py`.
+### Web Backend & Frontend (`web/`)
+* `web/__init__.py` — Package marker for the web API and session layer.
+* `web/api.py` — Starlette HTTP/JSON API wrapping `cloud/jobs.py`, security headers middleware, upload limits, export endpoints, and static asset mounts.
+* `web/session_store.py` — `WebSessionStore` mapping `run_id` to anonymous browser `session_id` tokens (`PUBLIC_DEMO` isolation) inside SQLite `web_sessions`.
+* `web/static/index.html` — Offline-capable SPA shell with sidebar navigation, mobile top bar, contextual status bar, modal dialog, and toast region.
+* `web/static/css/styles.css` — Light/dark theme tokens, layout, responsive grids, sticky table scrolling, calendar grid, and room seat map styles.
+* `web/static/js/api.js` — Fetch helpers, anonymous session ID header attachment (`X-Session-Id`), and shared client state store.
+* `web/static/js/main.js` — App bootstrap, hash routing, theme toggle, sidebar toggle, polling, and global event wiring.
+* `web/static/js/pages.js` — Home, Run History, System Status, and User Guide views.
+* `web/static/js/timetable.js` — 7-step Timetable Scheduler wizard, formatting-fix modal, live polling, clash repair, room allocation tab, and exports.
+* `web/static/js/seating.js` — 7-step Seating Arrangement wizard, handoff adoption, building/floor/room seat-map filters, day-broken tables, and exports.
+* `web/static/js/ui.js` — Shared DOM helpers, KPI cards, stepper, dropzones, modal/toast controls, calendar grid, and seat map renderer.
 
-### Core (`core/`)
-* `core/__init__.py` — Package marker for pure domain/solver/UI-constant modules.
-* `core/models.py` — Dataclasses (`Building`, `Room`, `Course`, `Student`, `TimetableEntry`, `SeatAssignment`, `SolverResult`) and dict converters.
+### Core Domain, Solvers & Exports (`core/`)
+* `core/__init__.py` — Package marker for pure domain/solver/export modules (no `cloud` or web framework imports).
+* `core/models.py` — Dataclasses (`Building`, `Room`, `BlockedSeat`, `Course`, `Student`, `TimetableEntry`, `SeatAssignment`, `SolverResult`, `ExamInputs`) and dict converters.
 * `core/clean_input.py` — Pure CSV formatting cleaners (whitespace, empty rows, exact duplicates, course uppercase, booleans, dates, times, blocked dedupe).
 * `core/validate_input.py` — Strict schema/type/range/cross-file CSV and Excel timetable validators plus CSV header templates.
 * `core/sessions.py` — T1 session grid arithmetic, S1 overlapping-window grouping, S4 row patterns, accessibility, and room sorting keys.
@@ -118,9 +183,10 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 * `core/seating_ga.py` — Seeded seating genetic algorithm (`solve_ga`) optimizing `(hard_violations, rooms_used, unused_seats)`.
 * `core/clash.py` — T6 clash detection/repair (`find_clashes`, `valid_slots_for`, `apply_choice`) and informational readiness checks (`timetable_readiness`, `seating_readiness`).
 * `core/verifier.py` — Independent rule checker (`verify_timetable`, `verify_seating`) using only stdlib + pandas.
-* `core/excel_export.py` — Verified workbook/CSV generators (`timetable_xlsx`, `timetable_csv`, `seating_xlsx`) with formula-injection protection.
+* `core/excel_export.py` — Verified workbook/CSV generators (`timetable_xlsx`, `timetable_schedule_xlsx`, `timetable_csv`, `seating_xlsx`, `seating_room_schedule_xlsx`, `seating_detailed_xlsx`, `run_report_txt`) with formula-injection protection.
+* `core/pdf_export.py` — Multi-page visual vector PDF generators (`timetable_pdf`, `seating_pdf`) built with matplotlib `Agg`.
 * `core/generator.py` — Seeded synthetic datasets (`generate_dataset`, `write_sample_data`, `load_sample_data`) for feasible/infeasible/invalid cases.
-* `core/theme.py` — Pure CSS tokens (light/dark WCAG AA), Okabe-Ito course colors, inline SVGs, KPI cards, calendar grid, and seat map HTML builders.
+* `core/theme.py` — Light/dark color palettes, Okabe-Ito color-blind-safe course colors, inline SVG illustrations, and presentation helpers.
 * `core/user_guide.py` — Centralized UI step instructions, glossary, outcome messages, and `render_user_manual_markdown()`.
 
 ### Jobs Layer (`cloud/`)
@@ -131,17 +197,35 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 * `cloud/database.py` — `LocalDatabase` on SQLite WAL with atomic conditional claims, heartbeats, retries/dead-letter, queue position, and benchmark storage.
 * `cloud/queue.py` — `LocalJobQueue` delegating `enqueue`/`receive`/`delete`/`dead_letter`/`queue_length` to SQLite `jobs`.
 * `cloud/worker.py` — `LocalWorker` single daemon thread with module-level start guard, periodic heartbeats, 1s progress throttling, and health strings.
-* `cloud/logging_setup.py` — Thread-safe JSON-lines logger (`JobLogger`) writing PII-free lifecycle events to `logs/jobs.log`.
-* `cloud/jobs.py` — Thin UI adapter exposing in-process quick calls and queued Generate job submission/status/restore APIs.
+* `cloud/logging_setup.py` — Thread-safe JSON-lines logger (`JobLogger`) writing PII-free lifecycle events to `<LOG_DIR>/jobs.log`.
+* `cloud/jobs.py` — Thin adapter bridging `web/api.py` to `core/` (in-process quick calls) and the SQLite queue/worker (queued Generate jobs, status, restore, exports).
 
-### Assets, Experiments, Data & Tests
-* `assets/fonts/SourceSans3-Regular.woff2` — Offline bundled open-licence font inlined via `@font-face`.
-* `docs/screenshots/` — Visual QA renders across `400/768/1366/1920px` in light and dark themes.
+### Assets, Datasets, Experiments, Sample Data & Tests
+* `assets/fonts/` — Offline bundled open-source `.woff2` fonts served from `/assets/fonts/` (`SourceSans3-Regular.woff2` and any added local webfonts).
+* `datasets/README.md` — Dataset guide, upload steps, reference timings, and academic benchmark notes.
+* `datasets/university_1500/` — 1,500-student dataset (`buildings.csv`, `rooms.csv`, `blocked.csv`, `courses.csv`, `students.csv`, `settings.json`, 18 `attendance_*.csv`).
+* `datasets/university_1800_cross_electives/` — 1,800-student dataset with cross-programme electives (`HUM101`, `MGT201`; 20 `attendance_*.csv`).
+* `datasets/university_2000/` — 2,000-student dataset across 4 programmes (24 `attendance_*.csv`).
+* `sample_data/` — 60-student clean demo dataset (`buildings.csv`, `rooms.csv`, `blocked.csv`, `courses.csv`, `students.csv`, `settings.json`, 6 `attendance_*.csv`).
+* `sample_data/messy/` — Messy formatting variant of the 60-student demo dataset (same file set).
 * `experiments/benchmark.py` — Queued multi-size/multi-method benchmark runner, CSV writer, and plot generator.
 * `experiments/load_test.py` — 10-job concurrent submission throughput/latency test and plot generator.
-* `experiments/generate_manual.py` — Script generating `USER_MANUAL.md` from `core/user_guide.py`.
-* `sample_data/` (`clean/` & `messy/`) — 60-student demo CSVs and `settings.json` plus messy formatting variant.
-* `tests/conftest.py` & `tests/test_*.py` — Pytest suites covering cleaning, validation, sessions, solvers, clashes, outcomes, verifier, Excel/CSV, contracts, jobs layer, and `AppTest` UI.
+* `experiments/generate_manual.py` — Script regenerating `USER_MANUAL.md` from `core/user_guide.py`.
+* `tests/conftest.py` — Shared pytest fixtures.
+* `tests/test_clash.py` — T6 clash detection, repair, and readiness tests.
+* `tests/test_clean_input.py` — CSV encoding and formatting cleaner tests.
+* `tests/test_cloud_contracts.py` — Abstract `Storage` / `Database` / `JobQueue` contract tests.
+* `tests/test_excel.py` — Excel/CSV/PDF exports, sorting, spacer rows, formula safety, and no-accessibility checks.
+* `tests/test_ga.py` — Genetic algorithm determinism, settings, and quality tests.
+* `tests/test_jobs_layer.py` — Config, atomic claim, stale heartbeat, dead-letter, logging, worker health, and `core/` purity tests.
+* `tests/test_outcomes.py` — Outcome distinction (`verified`, `proven_infeasible`, `search_limit`) and all-or-nothing seating release tests.
+* `tests/test_scheduler.py` — Timetable solver rules (T2–T5), soft cost, and rest-day preference tests.
+* `tests/test_seating.py` — Seating solver rules (S1–S7), front-row preference, `gap=0`, `col_gap`, and overlapping sessions tests.
+* `tests/test_sessions.py` — Session grid arithmetic, row patterns, blocked rows, and accessibility tests.
+* `tests/test_timetable_phase2.py` — Whole-minute checks, VT1–VT5 IDs, MRV seating checks, determinism, recommendation, and randomized fuzz tests.
+* `tests/test_validate_input.py` — Strict schema/type/range/cross-file CSV and Excel validation tests.
+* `tests/test_verifier.py` — Independent verifier purity and rule violation tests (T2–T5, S2–S6).
+* `tests/test_web_api.py` — End-to-end Starlette HTTP/API, static assets, cleaning confirmation, upload limits, exports, clash repair, and `PUBLIC_DEMO` isolation tests.
 
 ---
 
@@ -155,18 +239,18 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 | **T2** | One `(date, session)` per course on chosen dates | `core.scheduler_backtracking.solve_plain`, `solve_mrv_fc`, `core.scheduler_ga.solve_ga` | `tests/test_scheduler.py::test_one_entry_per_course_t3`, `test_start_is_a_session_start_t2` |
 | **T3** | Max 2 exams/day per student with >=1 session gap | `core.scheduler_backtracking.valid_slots_for_course`, `core.clash.t4_problems` | `tests/test_scheduler.py::test_student_limits_t4`, `tests/test_clash.py::test_three_exams_in_a_day_is_t4`, `test_consecutive_sessions_is_t4` |
 | **T4** | Session capacity, accessible seats & MRV seating check | `core.scheduler_backtracking.check_sessions_seatable`, `core.clash.t5_problems` | `tests/test_scheduler.py::test_session_capacity_t5`, `test_d24_solvers_never_overload_accessible_rooms`, `tests/test_timetable_phase2.py::test_t4_mrv_seating_blocks_unseatable_single_session` |
-| **T5** | Soft objective `alpha * days + beta * close_students` | `core.scheduler_backtracking.timetable_cost`, `core.verifier.compute_timetable_soft_cost` | `tests/test_scheduler.py::test_mrv_fc_cost_not_worse_than_plain_t6`, `test_beta_each_student_once_even_with_three_exams` |
-| **T6** | Clash listing, valid slots, pick/skip & recheck | `core.clash.find_clashes`, `valid_slots_for`, `apply_choice` | `tests/test_clash.py::test_every_valid_slot_removes_the_clash_t7`, `tests/test_timetable_phase2.py::test_clash_pick_or_skip_and_recheck` |
-| **T7** | Handoff "Send to Seating" into Seating wizard | `pages/1_Timetable_Scheduler.py` (`handoff_timetable`, `handoff_inputs`) | `tests/test_ui.py::test_sample_data_end_to_end_queued_both_tools_and_run_restore` |
-| **S1** | Union overlapping `[start, start+duration)` into sessions | `core.sessions.group_overlapping_sessions` | `tests/test_timetable_phase2.py::test_sample_data_scheduler_passes_seating_s1` |
+| **T5** | Soft objective `alpha * days + beta * close_students` | `core.scheduler_backtracking.timetable_cost`, `core.verifier.compute_timetable_soft_cost` | `tests/test_scheduler.py::test_mrv_fc_cost_not_worse_than_plain_t6`, `test_beta_each_student_once_even_with_three_exams`, `test_rest_day_preferences_solver_and_verifier_agree` |
+| **T6** | Clash listing, valid slots, pick/skip & recheck | `core.clash.find_clashes`, `valid_slots_for`, `apply_choice` | `tests/test_clash.py::test_every_valid_slot_removes_the_clash_t7`, `tests/test_timetable_phase2.py::test_clash_pick_or_skip_and_recheck`, `tests/test_web_api.py::test_timetable_clash_upload_move_and_public_demo_isolation` |
+| **T7** | Handoff "Send to Seating" into Seating wizard | `web/static/js/timetable.js` + `web/static/js/seating.js` (`store.handoffTimetable`) | `tests/test_web_api.py::test_end_to_end_timetable_and_seating_jobs_edits_and_exports` |
+| **S1** | Union overlapping `[start, start+duration)` into sessions | `core.sessions.group_overlapping_sessions` | `tests/test_timetable_phase2.py::test_sample_data_scheduler_passes_seating_s1`, `tests/test_seating.py::test_overlapping_staggered_exams_s1_verified` |
 | **S2** | Every enrolled student seated once; no blocked/shared seats | `core.decoder.decode_session`, `core.verifier.check_s2_*` | `tests/test_seating.py::test_conftest_data_verified_and_all_rules` |
 | **S3** | `1..max_courses_per_room` courses/room, 1/row, rotating | `core.decoder.allocate_room_value`, `core.verifier.check_s3_courses_and_rows` | `tests/test_seating.py::test_two_courses_in_one_session_alternate`, `tests/test_verifier.py::test_s3_three_courses_in_one_room` |
-| **S4** | Exactly `gap` empty rows; fully blocked rows never occupied | `core.sessions.pattern_positions`, `row_patterns` | `tests/test_sessions.py::test_three_row_room_gap_one_allows_rows_one_and_three_only`, `tests/test_seating.py::test_three_row_room_gap_one_uses_rows_1_and_3` |
-| **S5** | Room order `(building_id, floor, room_id)`; flagged first, A-Z | `core.sessions.room_order_key`, `core.decoder.split_students` | `tests/test_seating.py::test_name_order_case_insensitive_tie_by_roll` |
+| **S4** | Exactly `gap` empty rows (and optional `col_gap`); fully blocked rows skipped | `core.sessions.pattern_positions`, `row_patterns` | `tests/test_sessions.py::test_three_row_room_gap_one_allows_rows_one_and_three_only`, `tests/test_seating.py::test_gap_zero_starts_at_row1_skipping_fully_blocked_row2`, `tests/test_verifier.py::test_s4_col_gap_rejects_adjacent_columns` |
+| **S5** | Room order `(building_id, floor, room_id)`; flagged first, A–Z | `core.sessions.room_order_key`, `core.decoder.split_students` | `tests/test_seating.py::test_name_order_case_insensitive_tie_by_roll` |
 | **S6** | Flagged only on floor 0 with ramp & medical assistance | `core.sessions.is_accessible_room`, `core.decoder.allocate_room_value` | `tests/test_seating.py::test_flagged_students_in_accessible_rooms_only`, `tests/test_outcomes.py::test_flagged_exceed_accessible_seats_proven_infeasible` |
 | **S7** | All sessions in one run; 1 failure blocks release & names session | `core.seating_backtracking._solve_with_mode`, `core.seating_ga.solve_ga` | `tests/test_seating.py::test_all_sessions_seated_in_one_run`, `tests/test_outcomes.py::test_one_failing_session_blocks_whole_release` |
 
-### Independent Verifier Checks (`VT1`–`VT5`, `S2`–`S6`) & Cleaning/Validation
+### Independent Verifier Checks (`VT1`–`VT5`, `S2`–`S6`) & Exports
 
 | Check / Rule | Function in `core/verifier.py` / `core/` | Test(s) |
 |---|---|---|
@@ -177,13 +261,13 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 | **VT5** | `compute_timetable_soft_cost`, `verify_timetable` | `tests/test_timetable_phase2.py::test_verifier_vt1_through_vt5_check_ids` |
 | **S2 (V2–V4)** | `check_s2_coverage`, `check_s2_one_seat_per_session`, `check_s2_seats_exist_and_free`, `check_s2_names_match`, `check_s2_room_not_double_booked` | `tests/test_verifier.py::test_s2_missing_student`, `test_s2_seat_used_twice`, `test_s2_blocked_seat_used`, `test_s2_room_double_booked_by_overlapping_sessions` |
 | **S3 (V5–V7)** | `check_s3_courses_and_rows` | `tests/test_verifier.py::test_s3_three_courses_in_one_room`, `test_s3_two_courses_in_one_row`, `test_s3_same_course_in_adjacent_occupied_rows_of_a_two_course_room` |
-| **S4 (V8)** | `check_s4_row_gaps` | `tests/test_verifier.py::test_s4_occupied_rows_one_and_two`, `test_s4_gap_setting_is_respected` |
+| **S4 (V8)** | `check_s4_row_gaps`, `check_s4_col_gaps` | `tests/test_verifier.py::test_s4_occupied_rows_one_and_two`, `test_s4_gap_setting_is_respected`, `test_s4_gap_zero_allows_skipping_only_fully_blocked_row` |
 | **S5 (V9)** | `check_s5_order_and_fill` | `tests/test_verifier.py::test_s5_students_not_in_name_order`, `test_s5_hole_before_last_row` |
 | **S6 (V10)** | `check_s6_accessibility` | `tests/test_verifier.py::test_s6_flagged_student_on_floor_one`, `test_s6_flagged_student_in_building_without_ramp` |
 | **Cleaning & CSV** | `core.clean_input.clean_all`, `core.validate_input.validate_all` | `tests/test_clean_input.py`, `tests/test_validate_input.py` |
-| **Excel & CSV** | `core.excel_export.timetable_xlsx`, `timetable_csv`, `seating_xlsx` | `tests/test_excel.py`, `tests/test_timetable_phase2.py::test_timetable_xlsx_formula_injection_stored_as_string` |
+| **Excel, CSV & PDF** | `core.excel_export.*`, `core.pdf_export.timetable_pdf`, `seating_pdf` | `tests/test_excel.py`, `tests/test_timetable_phase2.py::test_timetable_xlsx_formula_injection_stored_as_string` |
 
-### Jobs Layer (`cloud/`)
+### Jobs Layer (`cloud/`) & Web API (`web/`)
 
 | Requirement | Implementation | Test(s) |
 |---|---|---|
@@ -195,4 +279,5 @@ Plot saved to `experiments/plots/load_test_latency.png`.
 | Stored seed determinism & unverified safety | `cloud.jobs.execute_job_payload` | `tests/test_jobs_layer.py::test_stored_seed_produces_identical_outputs`, `test_unverified_outcomes_write_no_download_files` |
 | PII-free JSON job logging | `cloud.logging_setup.JobLogger` | `tests/test_jobs_layer.py::test_end_to_end_timetable_and_seating_jobs_with_clean_logs` |
 | Single worker guard & health strings | `cloud.worker.start_worker_once`, `LocalWorker.health` | `tests/test_jobs_layer.py::test_single_worker_guard_and_health_strings` |
-| UI quick calls vs queued Generate & `?run=` restore | `cloud.jobs`, `app.py`, `pages/1..5` | `tests/test_jobs_layer.py::test_quick_calls_do_not_enqueue_and_core_stays_clean`, `tests/test_ui.py::test_sample_data_end_to_end_queued_both_tools_and_run_restore` |
+| `core/` independence (no `cloud`/UI imports) | `core/*` | `tests/test_jobs_layer.py::test_quick_calls_do_not_enqueue_and_core_stays_clean`, `tests/test_verifier.py::test_core_modules_do_not_import_streamlit` |
+| Starlette API, static assets, cleaning, exports & `PUBLIC_DEMO` isolation | `server.py`, `web/api.py`, `web/session_store.py` | `tests/test_web_api.py::test_static_assets_and_bootstrap`, `test_messy_csv_cleaning_confirmation_and_upload_limit`, `test_end_to_end_timetable_and_seating_jobs_edits_and_exports`, `test_timetable_clash_upload_move_and_public_demo_isolation` |
