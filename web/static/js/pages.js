@@ -11,6 +11,9 @@ import {
   showToast,
 } from './ui.js';
 
+const TOOL_ICON_TIMETABLE = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="1.5"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="8" y1="2.5" x2="8" y2="6.5"/><line x1="16" y1="2.5" x2="16" y2="6.5"/><line x1="8" y1="13.5" x2="11" y2="13.5"/><line x1="13.5" y1="13.5" x2="16.5" y2="13.5"/><line x1="8" y1="17" x2="11" y2="17"/></svg>';
+const TOOL_ICON_SEATING = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="7" height="6" rx="1"/><rect x="14" y="3.5" width="7" height="6" rx="1"/><rect x="3" y="14" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/></svg>';
+
 export function renderHomeView(container) {
   const guide = store.bootstrap.guide;
   const heroSvg = store.bootstrap.theme.hero_svg || '';
@@ -21,7 +24,7 @@ export function renderHomeView(container) {
     .map(
       ([title, desc], idx) => `
       <div class="how-item">
-        <div class="how-num">${idx + 1}</div>
+        <div class="how-num">0${idx + 1}</div>
         <h3>${esc(title)}</h3>
         <p>${esc(desc)}</p>
       </div>
@@ -36,6 +39,7 @@ export function renderHomeView(container) {
   container.innerHTML = `
     <section class="hero-banner">
       <div class="hero-content">
+        <div class="hero-eyebrow">Academic Scheduling &amp; Examination Registry</div>
         <h1>${esc(guide.app_name)}</h1>
         <p>${esc(guide.tagline)}</p>
         <div class="hero-actions">
@@ -51,8 +55,9 @@ export function renderHomeView(container) {
     <section class="tool-grid">
       <article class="tool-card">
         <div class="tool-card-top">
-          <div class="tool-card-icon" aria-hidden="true">${ttCard[0]}</div>
+          <div class="tool-card-icon" aria-hidden="true">${TOOL_ICON_TIMETABLE}</div>
           <div class="tool-card-text">
+            <span class="module-kicker">Module 01</span>
             <h3>${esc(ttCard[1])}</h3>
             <p>${esc(ttCard[2])}</p>
           </div>
@@ -64,8 +69,9 @@ export function renderHomeView(container) {
 
       <article class="tool-card">
         <div class="tool-card-top">
-          <div class="tool-card-icon" aria-hidden="true">${seCard[0]}</div>
+          <div class="tool-card-icon" aria-hidden="true">${TOOL_ICON_SEATING}</div>
           <div class="tool-card-text">
+            <span class="module-kicker">Module 02</span>
             <h3>${esc(seCard[1])}</h3>
             <p>${esc(seCard[2])}</p>
           </div>

@@ -1,8 +1,8 @@
 """Pure design tokens, contrast helpers, CSS, and inline-SVG/HTML builders.
 
 NO ``streamlit`` import, NO ``cloud`` import, and NO file I/O live here so this
-module stays pure constants and string functions (SPEC: CONVENTIONS, VISUAL DESIGN).
-Streamlit rendering helpers live in ``ui_components.py``.
+module stays pure constants and string functions.
+The web frontend mirrors these tokens in ``web/static/css/styles.css``.
 """
 
 from __future__ import annotations
@@ -16,35 +16,35 @@ from typing import Any, Iterable, Optional
 
 # 5-hue semantic palette kept under the name THEME for easy inspection/tests.
 THEME: dict[str, str] = {
-    "primary": "#4F46E5",  # indigo
-    "accent": "#0F766E",   # teal
-    "success": "#15803D",  # green
-    "warning": "#B45309",  # amber
-    "danger": "#B91C1C",   # red
+    "primary": "#1E3A5F",  # Prussian / Oxford ink
+    "accent": "#7C2D36",   # archival oxblood
+    "success": "#1E5631",  # forest slate
+    "warning": "#8A4B08",  # muted brass / ochre
+    "danger": "#991B1B",   # archival vermilion
 }
 
 LIGHT_PALETTE: dict[str, str] = {
     **THEME,
-    "bg": "#F8FAFC",
-    "card": "#FFFFFF",
-    "text": "#0F172A",
-    "muted": "#475569",
-    "border": "#E2E8F0",
-    "soft_surface": "#F1F5F9",
+    "bg": "#F6F3EC",
+    "card": "#FFFDF9",
+    "text": "#1B1917",
+    "muted": "#575046",
+    "border": "#D5CEC0",
+    "soft_surface": "#ECE7DC",
 }
 
 DARK_PALETTE: dict[str, str] = {
-    "primary": "#818CF8",
-    "accent": "#2DD4BF",
-    "success": "#4ADE80",
-    "warning": "#FBBF24",
-    "danger": "#F87171",
-    "bg": "#0F172A",
-    "card": "#1E293B",
-    "text": "#F1F5F9",
-    "muted": "#CBD5E1",
-    "border": "#334155",
-    "soft_surface": "#273549",
+    "primary": "#8EB1D9",
+    "accent": "#E08B93",
+    "success": "#7CC490",
+    "warning": "#E3B25C",
+    "danger": "#EC8888",
+    "bg": "#141311",
+    "card": "#1E1C19",
+    "text": "#F2EDE4",
+    "muted": "#C2B9AA",
+    "border": "#3B362F",
+    "soft_surface": "#272420",
 }
 
 # Okabe-Ito colour-blind-safe palette shared between the app seat map and Excel.
@@ -59,7 +59,9 @@ OKABE_ITO: tuple[str, ...] = (
     "#999999",  # grey
 )
 
-FONT_STACK = "'Source Sans 3', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+FONT_STACK = "'Source Sans 3', system-ui, -apple-system, 'Segoe UI', sans-serif"
+FONT_DISPLAY_STACK = "'Newsreader', 'Source Serif 4', 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, Cambria, 'Times New Roman', serif"
+FONT_MONO_STACK = "'Cascadia Mono', 'SFMono-Regular', 'Liberation Mono', ui-monospace, Consolas, Menlo, monospace"
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +117,7 @@ def course_color_map(course_codes: Iterable[str]) -> dict[str, dict[str, Any]]:
             "bg": color,
             "fg": contrast_text_color(color),
             "repeat": cycle > 1,
-            "border": "2px solid #0F172A" if cycle > 1 else "1px solid rgba(15,23,42,0.18)",
+            "border": "2px solid #1B1917" if cycle > 1 else "1px solid rgba(27,25,23,0.22)",
             "legend_label": f"{code}{suffix}",
         }
     return mapping
@@ -143,9 +145,11 @@ def build_css(font_face_css: str = "") -> str:
   --sep-muted: {LIGHT_PALETTE['muted']};
   --sep-border: {LIGHT_PALETTE['border']};
   --sep-surface: {LIGHT_PALETTE['soft_surface']};
-  --sep-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-  --sep-radius: 12px;
+  --sep-shadow: 0 1px 3px rgba(27, 25, 23, 0.06);
+  --sep-radius: 6px;
   --sep-font: {FONT_STACK};
+  --sep-font-display: {FONT_DISPLAY_STACK};
+  --sep-font-mono: {FONT_MONO_STACK};
 }}
 
 /* Dark palette activates explicitly via [data-theme="dark"] or .sep-dark */
@@ -228,10 +232,11 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
   gap: 24px;
   align-items: center;
   justify-content: space-between;
-  background: linear-gradient(135deg, #4F46E5 0%, #0F766E 100%);
+  background: var(--sep-primary);
   color: #FFFFFF;
   padding: 32px;
   border-radius: var(--sep-radius);
+  border-top: 3px solid var(--sep-accent);
   margin-bottom: 24px;
   box-shadow: var(--sep-shadow);
 }}
@@ -344,13 +349,13 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
   font-size: 0.6875rem;
   color: var(--sep-muted);
 }}
-.stepper .step-done .circle {{ background: #15803D; border-color: #15803D; color: #FFFFFF; }}
+.stepper .step-done .circle {{ background: #1E5631; border-color: #1E5631; color: #FFFFFF; }}
 .stepper .step-done .label {{ color: var(--sep-success); font-weight: 600; }}
 .stepper .step-current .circle {{
-  background: #4F46E5;
-  border-color: #4F46E5;
+  background: #1E3A5F;
+  border-color: #1E3A5F;
   color: #FFFFFF;
-  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.22);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.22);
 }}
 .stepper .step-current .label {{ color: var(--sep-primary); font-weight: 700; }}
 .step-count {{ color: var(--sep-muted); font-size: 0.875rem; margin-bottom: 12px; }}
@@ -366,17 +371,17 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
   font-weight: 700;
   margin-right: 6px;
 }}
-.badge-hard {{ background: #B91C1C; color: #FFFFFF; }}
-.badge-soft {{ background: #B45309; color: #FFFFFF; }}
-.badge-info {{ background: #0F766E; color: #FFFFFF; }}
-.badge-ok {{ background: #15803D; color: #FFFFFF; }}
+.badge-hard {{ background: #991B1B; color: #FFFFFF; }}
+.badge-soft {{ background: #8A4B08; color: #FFFFFF; }}
+.badge-info {{ background: #1E3A5F; color: #FFFFFF; }}
+.badge-ok {{ background: #1E5631; color: #FFFFFF; }}
 .issue-line {{ margin: 6px 0; font-size: 0.9375rem; }}
 
 /* Sidebar active link */
 .nav-current {{
-  background: #4F46E5;
+  background: #1E3A5F;
   color: #FFFFFF;
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 8px 12px;
   font-weight: 700;
   margin: 4px 0;
@@ -512,13 +517,13 @@ h3 {{ font-size: 1.125rem; line-height: 1.35; color: var(--sep-text); }}
 .sep-seat-blocked {{
   background: repeating-linear-gradient(
     -45deg,
-    #CBD5E1,
-    #CBD5E1 4px,
-    #E2E8F0 4px,
-    #E2E8F0 8px
+    #CFC8B9,
+    #CFC8B9 4px,
+    #E3DDD0 4px,
+    #E3DDD0 8px
   );
-  color: #0F172A;
-  border: 1px solid #94A3B8;
+  color: #1B1917;
+  border: 1px solid #9A9182;
 }}
 .sep-seat-empty {{
   background: var(--sep-surface);
@@ -583,47 +588,57 @@ CSS = build_css()
 # ---------------------------------------------------------------------------
 
 def hero_svg() -> str:
-    """Inline SVG illustration combining a calendar grid and seat grid."""
+    """Editorial architectural SVG combining a schedule ledger and room seat plan."""
     return (
-        '<svg viewBox="0 0 220 140" width="220" height="140" role="img" '
-        'aria-label="Exam calendar and room seat grid illustration" '
+        '<svg viewBox="0 0 240 148" width="240" height="148" role="img" '
+        'aria-label="Exam schedule ledger and room seating grid illustration" '
         'xmlns="http://www.w3.org/2000/svg">'
-        '<rect x="8" y="14" width="96" height="108" rx="10" fill="rgba(255,255,255,0.16)" '
-        'stroke="rgba(255,255,255,0.65)" stroke-width="2"/>'
-        '<rect x="8" y="14" width="96" height="24" rx="10" fill="rgba(255,255,255,0.28)"/>'
-        '<rect x="20" y="50" width="20" height="16" rx="4" fill="#E69F00"/>'
-        '<rect x="46" y="50" width="20" height="16" rx="4" fill="#56B4E9"/>'
-        '<rect x="72" y="50" width="20" height="16" rx="4" fill="#FFFFFF" opacity="0.45"/>'
-        '<rect x="20" y="74" width="20" height="16" rx="4" fill="#FFFFFF" opacity="0.45"/>'
-        '<rect x="46" y="74" width="20" height="16" rx="4" fill="#009E73"/>'
-        '<rect x="72" y="74" width="20" height="16" rx="4" fill="#F0E442"/>'
-        '<rect x="20" y="98" width="46" height="14" rx="4" fill="#FFFFFF" opacity="0.5"/>'
-        '<rect x="118" y="24" width="94" height="98" rx="10" fill="rgba(255,255,255,0.16)" '
-        'stroke="rgba(255,255,255,0.65)" stroke-width="2"/>'
-        '<text x="165" y="42" text-anchor="middle" font-size="9" font-weight="700" '
-        'fill="#FFFFFF" font-family="sans-serif">FRONT</text>'
-        '<rect x="130" y="52" width="18" height="16" rx="4" fill="#E69F00"/>'
-        '<rect x="156" y="52" width="18" height="16" rx="4" fill="#E69F00"/>'
-        '<rect x="182" y="52" width="18" height="16" rx="4" fill="#FFFFFF" opacity="0.35"/>'
-        '<rect x="130" y="74" width="70" height="10" rx="3" fill="none" '
-        'stroke="rgba(255,255,255,0.45)" stroke-dasharray="4 3"/>'
-        '<rect x="130" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
-        '<rect x="156" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
-        '<rect x="182" y="92" width="18" height="16" rx="4" fill="#56B4E9"/>'
+        '<rect x="6" y="10" width="106" height="124" rx="3" fill="rgba(255,253,249,0.06)" '
+        'stroke="rgba(255,253,249,0.55)" stroke-width="1.25"/>'
+        '<line x1="6" y1="30" x2="112" y2="30" stroke="rgba(255,253,249,0.45)" stroke-width="1"/>'
+        '<text x="16" y="24" font-size="8" font-weight="600" letter-spacing="1.2" '
+        'fill="rgba(255,253,249,0.88)" font-family="monospace">SCHEDULE</text>'
+        '<line x1="41" y1="30" x2="41" y2="134" stroke="rgba(255,253,249,0.18)" stroke-width="1"/>'
+        '<line x1="76" y1="30" x2="76" y2="134" stroke="rgba(255,253,249,0.18)" stroke-width="1"/>'
+        '<line x1="6" y1="62" x2="112" y2="62" stroke="rgba(255,253,249,0.18)" stroke-width="1"/>'
+        '<line x1="6" y1="94" x2="112" y2="94" stroke="rgba(255,253,249,0.18)" stroke-width="1"/>'
+        '<rect x="13" y="38" width="21" height="16" rx="1.5" fill="#E69F00"/>'
+        '<rect x="48" y="38" width="21" height="16" rx="1.5" fill="#56B4E9"/>'
+        '<rect x="83" y="38" width="21" height="16" rx="1.5" fill="rgba(255,253,249,0.14)" stroke="rgba(255,253,249,0.3)" stroke-width="0.75"/>'
+        '<rect x="13" y="70" width="21" height="16" rx="1.5" fill="rgba(255,253,249,0.14)" stroke="rgba(255,253,249,0.3)" stroke-width="0.75"/>'
+        '<rect x="48" y="70" width="21" height="16" rx="1.5" fill="#009E73"/>'
+        '<rect x="83" y="70" width="21" height="16" rx="1.5" fill="#F0E442"/>'
+        '<rect x="13" y="104" width="56" height="16" rx="1.5" fill="rgba(255,253,249,0.22)" stroke="rgba(255,253,249,0.45)" stroke-width="0.75"/>'
+        '<rect x="83" y="104" width="21" height="16" rx="1.5" fill="#CC79A7"/>'
+        '<rect x="128" y="10" width="106" height="124" rx="3" fill="rgba(255,253,249,0.06)" '
+        'stroke="rgba(255,253,249,0.55)" stroke-width="1.25"/>'
+        '<line x1="128" y1="30" x2="234" y2="30" stroke="rgba(255,253,249,0.45)" stroke-width="1"/>'
+        '<text x="181" y="24" text-anchor="middle" font-size="8" font-weight="600" letter-spacing="1.4" '
+        'fill="rgba(255,253,249,0.88)" font-family="monospace">HALL FRONT</text>'
+        '<rect x="139" y="42" width="22" height="16" rx="1.5" fill="#E69F00"/>'
+        '<rect x="170" y="42" width="22" height="16" rx="1.5" fill="#E69F00"/>'
+        '<rect x="201" y="42" width="22" height="16" rx="1.5" fill="rgba(255,253,249,0.14)" stroke="rgba(255,253,249,0.35)" stroke-dasharray="2 2"/>'
+        '<line x1="139" y1="76" x2="223" y2="76" stroke="rgba(255,253,249,0.35)" stroke-width="1" stroke-dasharray="4 3"/>'
+        '<text x="181" y="88" text-anchor="middle" font-size="7" letter-spacing="1.2" '
+        'fill="rgba(255,253,249,0.65)" font-family="monospace">EMPTY ROW GAP</text>'
+        '<rect x="139" y="102" width="22" height="16" rx="1.5" fill="#56B4E9"/>'
+        '<rect x="170" y="102" width="22" height="16" rx="1.5" fill="#56B4E9"/>'
+        '<rect x="201" y="102" width="22" height="16" rx="1.5" fill="#56B4E9"/>'
         '</svg>'
     )
 
 
 def empty_state_svg() -> str:
-    """Small inline SVG shown inside empty states and errors."""
+    """Small monochrome architectural SVG shown inside empty states and errors."""
     return (
         '<svg viewBox="0 0 80 64" width="80" height="64" role="img" '
         'aria-label="No data loaded yet" xmlns="http://www.w3.org/2000/svg">'
-        '<rect x="12" y="8" width="56" height="48" rx="8" fill="none" '
-        'stroke="#64748B" stroke-width="2" stroke-dasharray="5 4"/>'
-        '<line x1="26" y1="24" x2="54" y2="24" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>'
-        '<line x1="26" y1="34" x2="46" y2="34" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>'
-        '<circle cx="52" cy="42" r="5" fill="#4F46E5"/>'
+        '<rect x="12" y="8" width="56" height="48" rx="3" fill="none" '
+        'stroke="#787166" stroke-width="1.5" stroke-dasharray="4 3"/>'
+        '<line x1="12" y1="20" x2="68" y2="20" stroke="#787166" stroke-width="1.25"/>'
+        '<line x1="24" y1="31" x2="56" y2="31" stroke="#787166" stroke-width="1.5" stroke-linecap="round"/>'
+        '<line x1="24" y1="41" x2="46" y2="41" stroke="#787166" stroke-width="1.5" stroke-linecap="round"/>'
+        '<rect x="50" y="38" width="8" height="8" rx="1" fill="#7C2D36"/>'
         '</svg>'
     )
 
@@ -770,7 +785,7 @@ def build_room_seat_map_html(
                 seat = seats_by_pos[(r, c)]
                 style_info = colors.get(
                     seat.course_code,
-                    {"bg": OKABE_ITO[0], "fg": contrast_text_color(OKABE_ITO[0]), "border": "1px solid #0F172A"},
+                    {"bg": OKABE_ITO[0], "fg": contrast_text_color(OKABE_ITO[0]), "border": "1px solid #1B1917"},
                 )
                 tip = f"R{r} C{c}: {seat.roll_no} ({seat.course_code})"
                 cells.append(
