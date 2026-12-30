@@ -6,7 +6,7 @@ Plan clash-free exam timetables and seat every student, with every plan checked 
 
 1. Click Load sample data to try both tools immediately, or follow the 7 guided steps with your own spreadsheet (CSV) files.
 2. Complete each step and click its main save button; a green confirmation unlocks Next.
-3. On step 7 review or edit the verified schedule and download your Excel, CSV, or PDF files.
+3. On step 7 review or edit the verified schedule and download your Excel and PDF files (timetable CSV is also available via the API).
 
 ## How it works
 

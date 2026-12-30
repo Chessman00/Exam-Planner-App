@@ -1,6 +1,6 @@
 # Smart Exam Planner
 
-A local, offline-capable web application built with a **Starlette/Uvicorn ASGI backend** and a **vanilla HTML/CSS/JS single-page frontend** for university exam scheduling and room seating. Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), verified by an **independent verifier**, and executed via a **SQLite local job queue and background worker**. Excel (`.xlsx`), CSV, and visual PDF reports are generated only for verified plans.
+A local, offline-capable web application built with a **Starlette/Uvicorn ASGI backend** and a **vanilla HTML/CSS/JS single-page frontend** for university exam scheduling and room seating. Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), verified by an **independent verifier**, and executed via a **SQLite local job queue and background worker**. Excel (`.xlsx`) and visual PDF reports are generated in the UI only for verified plans (timetable CSV is also available via the API).
 
 ---
 
