@@ -775,6 +775,10 @@ p { margin: 0; }
   align-items: stretch;
 }
 
+.kpi-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .kpi-card {
   position: relative;
   overflow: hidden;
@@ -1855,6 +1859,39 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
   background: var(--sep-surface);
 }
 
+.rh-table {
+  font-size: 0.8125rem;
+}
+
+.rh-table th,
+.rh-table td {
+  padding: 8px 7px;
+}
+
+.rh-table th {
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+.rh-table td:first-child code {
+  font-size: 0.78em;
+  padding: 1px 4px;
+  white-space: nowrap;
+}
+
+.rh-table td:nth-child(11) {
+  font-family: var(--sep-font-mono);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.rh-table td:last-child {
+  white-space: nowrap;
+}
+
 .review-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
@@ -2442,6 +2479,10 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
     grid-template-columns: 1fr;
   }
 
+  .kpi-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .filter-grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2603,6 +2644,10 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+
+  .kpi-grid-4 {
+    grid-template-columns: 1fr;
   }
 
   .kpi-card {
