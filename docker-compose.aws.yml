@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   aws-init:
-    image: amazon/aws-cli:2
+    image: amazon/aws-cli:latest
     depends_on:
       localstack:
         condition: service_healthy
