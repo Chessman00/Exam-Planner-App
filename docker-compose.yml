@@ -1,3 +1,7 @@
+# Single-service local deployment (MODE=local with SQLite + local volume).
+# For local AWS cloud-mode testing (PostgreSQL + LocalStack S3/SQS + decoupled
+# web and worker containers), use: docker compose -f docker-compose.aws.yml up --build
+
 services:
   smart-exam-planner:
     build: .
@@ -11,6 +15,9 @@ services:
       - DB_PATH=/app/data/smart_exam_planner.db
       - RUNS_DIR=/app/data/runs
       - LOG_DIR=/app/data/logs
+      - WORKER_CONCURRENCY=1
+      - JOB_TIMEOUT_SECONDS=600
+      - LOG_TO_STDOUT=false
     volumes:
       - planner_data:/app/data
     restart: unless-stopped

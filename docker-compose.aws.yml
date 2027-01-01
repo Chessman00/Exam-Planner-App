@@ -1,0 +1,134 @@
+# Local AWS cloud-mode simulation stack (MODE=cloud).
+# Runs PostgreSQL, LocalStack (S3 + SQS), a one-shot AWS resource initializer,
+# a web container (WORKER_ENABLED=false), and a decoupled worker container
+# (`python worker.py`, WORKER_CONCURRENCY=2).
+#
+# Usage:
+#   docker compose -f docker-compose.aws.yml up --build
+#   # Open http://127.0.0.1:8000
+#   docker compose -f docker-compose.aws.yml down -v
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=smart_exam_planner
+      - POSTGRES_USER=planner
+      - POSTGRES_PASSWORD=planner
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d smart_exam_planner"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  localstack:
+    image: localstack/localstack:3
+    environment:
+      - SERVICES=s3,sqs
+      - DEFAULT_REGION=us-east-1
+      - AWS_DEFAULT_REGION=us-east-1
+    ports:
+      - "4566:4566"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  aws-init:
+    image: amazon/aws-cli:2
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        aws --endpoint-url=http://localstack:4566 s3 mb s3://smart-exam-planner-artifacts || true
+        aws --endpoint-url=http://localstack:4566 sqs create-queue --queue-name smart-exam-planner-jobs-dlq
+        aws --endpoint-url=http://localstack:4566 sqs create-queue --queue-name smart-exam-planner-jobs
+    restart: "no"
+
+  web:
+    build:
+      context: .
+      args:
+        INSTALL_AWS: "true"
+    image: smart-exam-planner:aws
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      aws-init:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+    environment:
+      - MODE=cloud
+      - PUBLIC_DEMO=true
+      - TIMEZONE=Asia/Karachi
+      - WORKER_ENABLED=false
+      - LOG_TO_STDOUT=true
+      - JOB_TIMEOUT_SECONDS=600
+      - MAX_UPLOAD_MB=10
+      - CLOUD_STORAGE_BUCKET=smart-exam-planner-artifacts
+      - CLOUD_STORAGE_PREFIX=outputs
+      - CLOUD_DB_URL=postgresql://planner:planner@postgres:5432/smart_exam_planner
+      - CLOUD_QUEUE_URL=http://localstack:4566/000000000000/smart-exam-planner-jobs
+      - AWS_REGION=us-east-1
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - HOST=0.0.0.0
+      - PORT=8000
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      args:
+        INSTALL_AWS: "true"
+    image: smart-exam-planner:aws
+    command: ["python", "worker.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      aws-init:
+        condition: service_completed_successfully
+    environment:
+      - MODE=cloud
+      - TIMEZONE=Asia/Karachi
+      - WORKER_ENABLED=true
+      - WORKER_CONCURRENCY=2
+      - WORKER_HEARTBEAT_SECONDS=30
+      - STALE_HEARTBEAT_SECONDS=120
+      - JOB_TIMEOUT_SECONDS=600
+      - MAX_ATTEMPTS=3
+      - LOG_TO_STDOUT=true
+      - CLOUD_STORAGE_BUCKET=smart-exam-planner-artifacts
+      - CLOUD_STORAGE_PREFIX=outputs
+      - CLOUD_DB_URL=postgresql://planner:planner@postgres:5432/smart_exam_planner
+      - CLOUD_QUEUE_URL=http://localstack:4566/000000000000/smart-exam-planner-jobs
+      - AWS_REGION=us-east-1
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

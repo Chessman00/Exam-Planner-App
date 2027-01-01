@@ -1,6 +1,6 @@
 # Smart Exam Planner
 
-A local, offline-capable web application built with a **Starlette/Uvicorn ASGI backend** and a **vanilla HTML/CSS/JS single-page frontend** for university exam scheduling and room seating. Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), verified by an **independent verifier**, and executed via a **SQLite local job queue and background worker**. Excel (`.xlsx`) and visual PDF reports are generated in the UI only for verified plans (timetable CSV is also available via the API).
+A web application built with a **Starlette/Uvicorn ASGI backend** and a **vanilla HTML/CSS/JS single-page frontend** for university exam scheduling and room seating. It runs **offline locally (`MODE=local`)** on SQLite with zero external dependencies, or **cloud-native on AWS (`MODE=cloud`)** using Amazon S3, PostgreSQL (RDS), Amazon SQS, and decoupled worker containers (`worker.py`). Both tools model their problem as a **Constraint Satisfaction Problem (CSP)** solved by three user-selectable algorithms (**Plain Backtracking**, **MRV + Forward Checking**, and **Genetic Algorithm**), verified by an **independent pure-stdlib verifier**, and executed via a **job queue and background worker pool**. Excel (`.xlsx`) and visual PDF reports are generated in the UI only for verified plans (timetable CSV is also available via the API).
 
 ---
 
@@ -23,7 +23,7 @@ Open `http://127.0.0.1:8000` in your browser. Click **Try Interactive Sample Dem
 
 ### Environment Variables (Optional)
 
-No `.env` file is required in local mode. Copy `.env.example` to `.env` if you want to override defaults (`HOST`, `PORT`, `PUBLIC_DEMO`, `TIMEZONE`, `DB_PATH`, `RUNS_DIR`, `LOG_DIR`, `MAX_UPLOAD_MB`, worker heartbeat/timeout settings).
+No `.env` file is required in local mode (`MODE=local`). Copy `.env.example` to `.env` if you want to override defaults (`MODE`, `HOST`, `PORT`, `PUBLIC_DEMO`, `TIMEZONE`, `DB_PATH`, `RUNS_DIR`, `LOG_DIR`, `LOG_TO_STDOUT`, `MAX_UPLOAD_MB`, `WORKER_ENABLED`, `WORKER_CONCURRENCY`, `JOB_TIMEOUT_SECONDS`, worker heartbeat/retry settings, and `CLOUD_*` / `AWS_*` settings for `MODE=cloud`).
 
 ### Run with Docker
 
@@ -31,7 +31,17 @@ No `.env` file is required in local mode. Copy `.env.example` to `.env` if you w
 docker compose up --build
 ```
 
-The container serves the app on `http://127.0.0.1:8000` with persistent SQLite, runs, and logs stored in the `planner_data` volume, `PUBLIC_DEMO=true` for per-browser Run History isolation, and a built-in `/api/health` healthcheck.
+The container serves the app on `http://127.0.0.1:8000` with persistent SQLite, runs, and logs stored in the `planner_data` volume, `PUBLIC_DEMO=true` for per-browser session isolation, `WORKER_CONCURRENCY=1`, `JOB_TIMEOUT_SECONDS=600`, and a built-in `/api/health` healthcheck.
+
+### Cloud Mode (`MODE=cloud`) & AWS Deployment
+
+To test the full decoupled AWS architecture locally (PostgreSQL + LocalStack S3/SQS + separate `web` and `worker` containers built with `INSTALL_AWS=true`):
+
+```bash
+docker compose -f docker-compose.aws.yml up --build
+```
+
+For production deployment on AWS — covering **Option A (Single EC2 + Docker, `MODE=local`)** and **Option B (ECR, RDS PostgreSQL, S3, SQS + DLQ, ECS Fargate / App Runner, ALB, CloudWatch Logs, IAM policy, `MODE=cloud`)** — see [`AWS_DEPLOY.md`](AWS_DEPLOY.md) and [`docker-compose.aws.yml`](docker-compose.aws.yml).
 
 ---
 
@@ -144,23 +154,27 @@ Every tracked file group in this repository:
 
 ### Top Level & Deployment
 * `server.py` — ASGI entrypoint creating the Starlette app and running Uvicorn (`HOST`/`PORT`).
-* `Dockerfile` — Python 3.11-slim container image with persistent `/app/data` paths and `/api/health` healthcheck.
-* `docker-compose.yml` — Single-service deployment binding port `8000` with `planner_data` volume and `PUBLIC_DEMO=true`.
+* `worker.py` — Standalone decoupled background worker entrypoint for ECS/EC2/Compose worker containers (`WORKER_CONCURRENCY`, graceful `SIGINT`/`SIGTERM` handling).
+* `Dockerfile` — Python 3.11-slim container image (fast offline default for `MODE=local`, optional `--build-arg INSTALL_AWS=true` installing `requirements-aws.txt`), `/api/health` healthcheck, and `uvicorn` default CMD (overridable to `python worker.py`).
+* `docker-compose.yml` — Single-service local deployment (`MODE=local`) binding port `8000` with `planner_data` volume, `PUBLIC_DEMO=true`, `WORKER_CONCURRENCY=1`, and `JOB_TIMEOUT_SECONDS=600`.
+* `docker-compose.aws.yml` — Local AWS cloud-mode simulation stack (`MODE=cloud`): PostgreSQL 16, LocalStack (S3 + SQS), `aws-init`, decoupled `web`, and `worker` (`WORKER_CONCURRENCY=2`).
+* `AWS_DEPLOY.md` — Production deployment guide for AWS (Single EC2 `MODE=local` and Cloud-Native ECS/App Runner + RDS + S3 + SQS + CloudWatch `MODE=cloud`).
 * `.dockerignore` — Excludes caches, venvs, local DB/logs/runs, and dev artifacts from Docker builds.
-* `.env.example` — Template documenting all `LOCAL` mode, server, and `PUBLIC_DEMO` environment variables.
+* `.env.example` — Template documenting all `MODE=local`, `MODE=cloud` (`CLOUD_*`, `AWS_*`), worker concurrency/timeout, logging (`LOG_TO_STDOUT`), server, and `PUBLIC_DEMO` environment variables.
 * `.gitignore` — Excludes caches, `.venv/`, `.env`, SQLite DB, runtime logs/outputs, and generated experiment outputs.
 * `pytest.ini` — Pytest `pythonpath = .` and `tests/` discovery config.
-* `requirements.txt` — Pinned runtime/test dependencies (`starlette`, `uvicorn`, `python-multipart`, `pandas`, `openpyxl`, `matplotlib`, `pytest`).
+* `requirements.txt` — Pinned local runtime/test dependencies (`starlette`, `uvicorn`, `python-multipart`, `pandas`, `openpyxl`, `matplotlib`, `pytest`).
+* `requirements-aws.txt` — Optional AWS cloud-mode dependencies (`boto3`, `psycopg[binary]`) installed only when needed for `MODE=cloud`.
 * `requirements-dev.txt` — Optional dev dependencies (`playwright`, `pytest-cov`).
-* `README.md` — Project overview, run/Docker commands, features, datasets, prior benchmarks, file inventory, and rule-to-test map.
-* `ARCHITECTURE.md` — Mermaid architecture diagram, layer separation overview, and `Storage`/`Database`/`JobQueue` extension seam.
-* `SECURITY.md` — Local/demo security posture (headers, upload limits, path safety, session isolation, formula escaping, PII-free logs).
+* `README.md` — Project overview, run/Docker/AWS commands, features, datasets, prior benchmarks, file inventory, and rule-to-test map.
+* `ARCHITECTURE.md` — Mermaid architecture diagram, layer separation overview, and `MODE=local` vs `MODE=cloud` backend architecture.
+* `SECURITY.md` — Local, public-demo, and AWS cloud security posture (headers, upload limits, timeout enforcement, path/key safety, session isolation, formula escaping, PII-free logs).
 * `USER_MANUAL.md` — Printable manual generated from `core/user_guide.py` by `experiments/generate_manual.py`.
 
 ### Web Backend & Frontend (`web/`)
 * `web/__init__.py` — Package marker for the web API and session layer.
-* `web/api.py` — Starlette HTTP/JSON API wrapping `cloud/jobs.py`, security headers middleware, upload limits, export endpoints, and static asset mounts.
-* `web/session_store.py` — `WebSessionStore` mapping `run_id` to anonymous browser `session_id` tokens (`PUBLIC_DEMO` isolation) inside SQLite `web_sessions`.
+* `web/api.py` — Starlette HTTP/JSON API wrapping `cloud/jobs.py`, security headers middleware, upload limits, `time_limit_seconds` validation & `JOB_TIMEOUT_SECONDS` cap, `PUBLIC_DEMO` session ownership checks (including `GET /api/jobs/{run_id}`), `run_id`-backed stateful `/evaluate`, `/move`, and `/export/{fmt}` endpoints, `col_gap=0` support on restored/stored runs, and static asset mounts.
+* `web/session_store.py` — `WebSessionStore` mapping `run_id` to anonymous browser `session_id` tokens (`PUBLIC_DEMO` isolation) inside SQLite (`MODE=local`) or PostgreSQL (`MODE=cloud`) `web_sessions`.
 * `web/static/index.html` — Offline-capable SPA shell with sidebar navigation, mobile top bar, contextual status bar, modal dialog, and toast region.
 * `web/static/css/styles.css` — Light/dark theme tokens, layout, responsive grids, sticky table scrolling, calendar grid, and room seat map styles.
 * `web/static/js/api.js` — Fetch helpers, anonymous session ID header attachment (`X-Session-Id`), and shared client state store.
@@ -182,23 +196,26 @@ Every tracked file group in this repository:
 * `core/seating_backtracking.py` — Plain backtracking (`solve_plain`) and MRV + forward checking (`solve_mrv_fc`) across all sessions in one run.
 * `core/seating_ga.py` — Seeded seating genetic algorithm (`solve_ga`) optimizing `(hard_violations, rooms_used, unused_seats)`.
 * `core/clash.py` — T6 clash detection/repair (`find_clashes`, `valid_slots_for`, `apply_choice`) and informational readiness checks (`timetable_readiness`, `seating_readiness`).
-* `core/verifier.py` — Independent rule checker (`verify_timetable`, `verify_seating`) using only stdlib + pandas.
+* `core/verifier.py` — Independent rule checker (`verify_timetable`, `verify_seating`) using **pure Python standard library only** (no `pandas` or other `core/` imports).
 * `core/excel_export.py` — Verified workbook/CSV generators (`timetable_xlsx`, `timetable_schedule_xlsx`, `timetable_csv`, `seating_xlsx`, `seating_room_schedule_xlsx`, `seating_detailed_xlsx`, `run_report_txt`) with formula-injection protection.
 * `core/pdf_export.py` — Multi-page visual vector PDF generators (`timetable_pdf`, `seating_pdf`) built with matplotlib `Agg`.
 * `core/generator.py` — Seeded synthetic datasets (`generate_dataset`, `write_sample_data`, `load_sample_data`) for feasible/infeasible/invalid cases.
 * `core/theme.py` — Light/dark color palettes, Okabe-Ito color-blind-safe course colors, inline SVG illustrations, and presentation helpers.
 * `core/user_guide.py` — Centralized UI step instructions, glossary, outcome messages, and `render_user_manual_markdown()`.
 
-### Jobs Layer (`cloud/`)
-* `cloud/__init__.py` — Package docstring for LOCAL jobs layer and cloud seam.
-* `cloud/config.py` — Pure-stdlib `.env` + environment config loader (`AppConfig`, `load_config`).
+### Jobs & Cloud Layer (`cloud/`)
+* `cloud/__init__.py` — Package docstring for the jobs layer (`MODE=local` and `MODE=cloud`).
+* `cloud/config.py` — Pure-stdlib `.env` + environment config loader (`AppConfig`, `load_config`) supporting `MODE=local|cloud`, `WORKER_CONCURRENCY`, `LOG_TO_STDOUT`, `JOB_TIMEOUT_SECONDS`, and `CLOUD_*`/`AWS_*` settings.
 * `cloud/interfaces.py` — Abstract `Storage`, `Database`, `JobQueue` interfaces, outcome enums, and PII-free violation summarizer.
 * `cloud/storage.py` — `LocalStorage` writing sanitized per-run outputs atomically via temp file + `os.fsync` + `os.replace`.
 * `cloud/database.py` — `LocalDatabase` on SQLite WAL with atomic conditional claims, heartbeats, retries/dead-letter, queue position, and benchmark storage.
 * `cloud/queue.py` — `LocalJobQueue` delegating `enqueue`/`receive`/`delete`/`dead_letter`/`queue_length` to SQLite `jobs`.
-* `cloud/worker.py` — `LocalWorker` single daemon thread with module-level start guard, periodic heartbeats, 1s progress throttling, and health strings.
-* `cloud/logging_setup.py` — Thread-safe JSON-lines logger (`JobLogger`) writing PII-free lifecycle events to `<LOG_DIR>/jobs.log`.
-* `cloud/jobs.py` — Thin adapter bridging `web/api.py` to `core/` (in-process quick calls) and the SQLite queue/worker (queued Generate jobs, status, restore, exports).
+* `cloud/aws_storage.py` — `S3Storage` (`MODE=cloud`) persisting verified run outputs to Amazon S3 (`boto3` lazily imported, reuses strict `sanitize_run_id`/`sanitize_name`, supports `AWS_ENDPOINT_URL`).
+* `cloud/aws_database.py` — `PostgresDatabase` (`MODE=cloud`) storing job lifecycle, heartbeats, and benchmarks in PostgreSQL (`psycopg` lazily imported, `FOR UPDATE SKIP LOCKED` atomic claims).
+* `cloud/aws_queue.py` — `SQSJobQueue` (`MODE=cloud`) delivering lightweight `{run_id}` job notifications over Amazon SQS while keeping full payloads and claim state in PostgreSQL.
+* `cloud/worker.py` — `LocalWorker` background worker(s) supporting configurable `WORKER_CONCURRENCY >= 1`, module-level start guard, periodic heartbeats, 1s progress throttling, and health strings.
+* `cloud/logging_setup.py` — Thread-safe JSON-lines logger (`JobLogger`) writing PII-free lifecycle events to `<LOG_DIR>/jobs.log` and optionally stdout (`LOG_TO_STDOUT=true` for CloudWatch Logs).
+* `cloud/jobs.py` — Thin adapter bridging `web/api.py` to `core/` (in-process quick calls, `solve_sample_timetable`) and the configured queue/worker (`MODE=local` or `MODE=cloud`), enforcing `JOB_TIMEOUT_SECONDS`.
 
 ### Assets, Datasets, Experiments, Sample Data & Tests
 * `assets/fonts/` — Offline bundled open-source `.woff2` fonts served from `/assets/fonts/` (`SourceSans3-Regular.woff2` and any added local webfonts).
@@ -212,6 +229,7 @@ Every tracked file group in this repository:
 * `experiments/load_test.py` — 10-job concurrent submission throughput/latency test and plot generator.
 * `experiments/generate_manual.py` — Script regenerating `USER_MANUAL.md` from `core/user_guide.py`.
 * `tests/conftest.py` — Shared pytest fixtures.
+* `tests/test_aws_backends.py` — AWS cloud backend contract tests (`S3Storage`, `PostgresDatabase`, `SQSJobQueue`), `MODE=cloud` config validation, `JOB_TIMEOUT_SECONDS` cap, `LOG_TO_STDOUT`, and multi-worker concurrency tests.
 * `tests/test_clash.py` — T6 clash detection, repair, and readiness tests.
 * `tests/test_clean_input.py` — CSV encoding and formatting cleaner tests.
 * `tests/test_cloud_contracts.py` — Abstract `Storage` / `Database` / `JobQueue` contract tests.
@@ -272,7 +290,8 @@ Every tracked file group in this repository:
 | Requirement | Implementation | Test(s) |
 |---|---|---|
 | Config & `.env` validation | `cloud.config.load_config` | `tests/test_jobs_layer.py::test_config_loads_defaults_dotenv_and_rejects_bad_mode` |
-| Abstract `Storage` / `Database` / `JobQueue` contracts | `cloud.storage.LocalStorage`, `cloud.database.LocalDatabase`, `cloud.queue.LocalJobQueue` | `tests/test_cloud_contracts.py::test_local_storage_satisfies_contract`, `test_local_database_satisfies_contract`, `test_local_queue_satisfies_contract` |
+| Abstract `Storage` / `Database` / `JobQueue` contracts (Local & AWS) | `LocalStorage`/`S3Storage`, `LocalDatabase`/`PostgresDatabase`, `LocalJobQueue`/`SQSJobQueue` | `tests/test_cloud_contracts.py`, `tests/test_aws_backends.py` |
+| `JOB_TIMEOUT_SECONDS` cap, `WORKER_CONCURRENCY` & `LOG_TO_STDOUT` | `cloud.jobs.clamp_time_limit`, `cloud.worker.start_worker_once`, `cloud.logging_setup.JobLogger`, `worker.py` | `tests/test_aws_backends.py`, `tests/test_web_api.py` |
 | Atomic claim (no duplicate execution) | `LocalDatabase.claim_next_job`, `claim_job` | `tests/test_jobs_layer.py::test_duplicate_claim_runs_once_under_concurrency` |
 | Stale heartbeat reclamation | `LocalDatabase.heartbeat`, `claim_next_job` | `tests/test_jobs_layer.py::test_stale_heartbeat_is_reclaimed_but_fresh_is_not` |
 | 3 failures -> dead-letter & cleanup | `LocalDatabase.fail_job_attempt`, `LocalWorker`, `jobs.resubmit_job` | `tests/test_jobs_layer.py::test_three_failures_dead_letter_and_clear_outputs` |
@@ -280,4 +299,4 @@ Every tracked file group in this repository:
 | PII-free JSON job logging | `cloud.logging_setup.JobLogger` | `tests/test_jobs_layer.py::test_end_to_end_timetable_and_seating_jobs_with_clean_logs` |
 | Single worker guard & health strings | `cloud.worker.start_worker_once`, `LocalWorker.health` | `tests/test_jobs_layer.py::test_single_worker_guard_and_health_strings` |
 | `core/` independence (no `cloud`/UI imports) | `core/*` | `tests/test_jobs_layer.py::test_quick_calls_do_not_enqueue_and_core_stays_clean`, `tests/test_verifier.py::test_core_modules_do_not_import_streamlit` |
-| Starlette API, static assets, cleaning, exports & `PUBLIC_DEMO` isolation | `server.py`, `web/api.py`, `web/session_store.py` | `tests/test_web_api.py::test_static_assets_and_bootstrap`, `test_messy_csv_cleaning_confirmation_and_upload_limit`, `test_end_to_end_timetable_and_seating_jobs_edits_and_exports`, `test_timetable_clash_upload_move_and_public_demo_isolation` |
+| Starlette API, static assets, cleaning, exports, `run_id`-backed endpoints & `PUBLIC_DEMO` isolation (incl. `GET /api/jobs/{run_id}`) | `server.py`, `web/api.py`, `web/session_store.py` | `tests/test_web_api.py::test_static_assets_and_bootstrap`, `test_messy_csv_cleaning_confirmation_and_upload_limit`, `test_end_to_end_timetable_and_seating_jobs_edits_and_exports`, `test_timetable_clash_upload_move_and_public_demo_isolation` |
