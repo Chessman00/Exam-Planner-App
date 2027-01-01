@@ -27,6 +27,13 @@ from cloud.interfaces import (
 
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%f+00:00"
 
+# Metadata-only column list so polls/status/history never fetch large JSON payload blobs.
+_JOB_META_COLUMNS = (
+    "seq, run_id, tool, status, method, settings, seed, created_at, started_at, "
+    "finished_at, heartbeat_at, attempts, dead_letter, progress, generation, "
+    "outcome, duration_seconds, violations, error, worker_id"
+)
+
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp formatted with fixed microsecond precision."""
@@ -276,8 +283,11 @@ class LocalDatabase(Database):
         self, run_id: str, include_payload: bool = False
     ) -> Optional[dict[str, Any]]:
         """Fetch one job row by ``run_id`` with its derived queue_position."""
+        cols = "*" if include_payload else _JOB_META_COLUMNS
         conn = self._get_conn()
-        row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+        row = conn.execute(
+            f"SELECT {cols} FROM jobs WHERE run_id = ?", (run_id,)
+        ).fetchone()
         if row is None:
             return None
         return self._row_to_dict(
@@ -652,7 +662,7 @@ class LocalDatabase(Database):
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(int(limit))
         rows = conn.execute(
-            f"SELECT * FROM jobs {where_sql} ORDER BY created_at DESC, seq DESC LIMIT ?",
+            f"SELECT {_JOB_META_COLUMNS} FROM jobs {where_sql} ORDER BY created_at DESC, seq DESC LIMIT ?",
             params,
         ).fetchall()
         return [
@@ -672,7 +682,9 @@ class LocalDatabase(Database):
     def queue_position(self, run_id: str) -> Optional[int]:
         """Return 1-based queue position for a pending job, else None."""
         conn = self._get_conn()
-        row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
+        row = conn.execute(
+            "SELECT seq, status, created_at FROM jobs WHERE run_id = ?", (run_id,)
+        ).fetchone()
         if row is None:
             return None
         return self._compute_queue_position(conn, row)
@@ -680,7 +692,9 @@ class LocalDatabase(Database):
     def get_status_summary(self) -> dict[str, Any]:
         """Compute System Status metrics from the jobs table."""
         conn = self._get_conn()
-        rows = conn.execute("SELECT * FROM jobs").fetchall()
+        rows = conn.execute(
+            "SELECT status, dead_letter, outcome, created_at, started_at, duration_seconds FROM jobs"
+        ).fetchall()
         counts = {
             STATUS_PENDING: 0,
             STATUS_RUNNING: 0,

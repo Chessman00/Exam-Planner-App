@@ -854,3 +854,29 @@ def test_get_system_status_reports_external_worker_healthy_in_cloud_mode(tmp_pat
     finally:
         db.close()
         sqlite_conn.close()
+
+
+def test_postgres_metadata_queries_skip_payload_column():
+    factory, recorded_sql, sqlite_conn = _make_fake_pg_factory()
+    db = PostgresDatabase(conn_factory=factory)
+    try:
+        db.create_job(
+            {
+                "run_id": "pg-meta-1",
+                "tool": "seating",
+                "method": "mrv_fc",
+                "settings": {},
+                "seed": 1,
+                "payload": {"huge": "x" * 1024},
+            }
+        )
+        recorded_sql.clear()
+        job = db.get_job("pg-meta-1", include_payload=False)
+        assert job is not None and "payload" not in job
+        db.list_jobs(limit=10)
+        db.queue_position("pg-meta-1")
+        db.get_status_summary()
+        assert not any("SELECT * FROM jobs" in sql for sql in recorded_sql), recorded_sql
+    finally:
+        db.close()
+        sqlite_conn.close()

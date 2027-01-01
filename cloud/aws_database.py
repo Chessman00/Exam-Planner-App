@@ -27,6 +27,13 @@ from cloud.interfaces import (
 
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%f+00:00"
 
+# Metadata-only column list so polls/status/history never fetch large JSON payload blobs over RDS.
+_JOB_META_COLUMNS = (
+    "seq, run_id, tool, status, method, settings, seed, created_at, started_at, "
+    "finished_at, heartbeat_at, attempts, dead_letter, progress, generation, "
+    "outcome, duration_seconds, violations, error, worker_id"
+)
+
 _PG_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS jobs (
@@ -310,10 +317,11 @@ class PostgresDatabase(Database):
         self, run_id: str, include_payload: bool = False
     ) -> Optional[dict[str, Any]]:
         """Fetch one job row by ``run_id`` with its derived queue_position."""
+        cols = "*" if include_payload else _JOB_META_COLUMNS
 
         def _tx(conn: Any) -> Optional[dict[str, Any]]:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM jobs WHERE run_id = %s", (run_id,))
+                cur.execute(f"SELECT {cols} FROM jobs WHERE run_id = %s", (run_id,))
                 row = _fetchone_dict(cur)
                 if row is None:
                     return None
@@ -691,7 +699,7 @@ class PostgresDatabase(Database):
             params.append(int(limit))
             with conn.cursor() as cur:
                 cur.execute(
-                    f"SELECT * FROM jobs {where_sql} ORDER BY created_at DESC, seq DESC LIMIT %s",
+                    f"SELECT {_JOB_META_COLUMNS} FROM jobs {where_sql} ORDER BY created_at DESC, seq DESC LIMIT %s",
                     tuple(params),
                 )
                 rows = _fetchall_dicts(cur)
@@ -720,7 +728,10 @@ class PostgresDatabase(Database):
 
         def _tx(conn: Any) -> Optional[int]:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM jobs WHERE run_id = %s", (run_id,))
+                cur.execute(
+                    "SELECT seq, status, created_at FROM jobs WHERE run_id = %s",
+                    (run_id,),
+                )
                 row = _fetchone_dict(cur)
                 if row is None:
                     return None
@@ -733,7 +744,9 @@ class PostgresDatabase(Database):
 
         def _tx(conn: Any) -> dict[str, Any]:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM jobs")
+                cur.execute(
+                    "SELECT status, dead_letter, outcome, created_at, started_at, duration_seconds FROM jobs"
+                )
                 rows = _fetchall_dicts(cur)
             counts = {
                 STATUS_PENDING: 0,

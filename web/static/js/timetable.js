@@ -45,7 +45,7 @@ const METHODS = [
 
 function currentSettingsPayload() {
   const tt = store.tt;
-  const layout = tt.seatingLayout || 'row_alternating';
+  const layout = tt.seatingLayout || 'column_alternating';
   return {
     dates: tt.dates,
     day_start: tt.dayStart,
@@ -488,7 +488,7 @@ function renderStep5Readiness() {
   const guide = store.bootstrap.guide;
   const help = guide.help;
 
-  const layout = tt.seatingLayout || 'row_alternating';
+  const layout = tt.seatingLayout || 'column_alternating';
   const isCol = layout === 'column_alternating';
   const colMin = isCol ? 0 : 1;
   const colHint = isCol
@@ -504,12 +504,12 @@ function renderStep5Readiness() {
         <span class="field-label">How should courses be arranged in a room?</span>
         <div class="radio-group">
           <label class="radio-card">
-            <input type="radio" name="tt-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
-            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Best with an empty column between students.</small></span>
+            <input type="radio" name="tt-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
+            <span><strong>Alternate by columns (Default)</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Recommended with 1 empty row between students.</small></span>
           </label>
           <label class="radio-card">
-            <input type="radio" name="tt-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
-            <span><strong>Alternate by columns</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Best with an empty row between students.</small></span>
+            <input type="radio" name="tt-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
+            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Recommended with 1 empty column between students.</small></span>
           </label>
         </div>
       </div>

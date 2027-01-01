@@ -87,9 +87,9 @@ export function syncSeatingHandoff() {
       se.valid[2] = true;
       se.valid[3] = true;
       if (store.tt) {
-        const ttLayout = store.tt.seatingLayout || 'row_alternating';
+        const ttLayout = store.tt.seatingLayout || 'column_alternating';
         se.seatingLayout = ttLayout;
-        se.gap = Number(store.tt.gap ?? 0);
+        se.gap = Number(store.tt.gap ?? (ttLayout === 'column_alternating' ? 1 : 0));
         se.colGap =
           ttLayout === 'column_alternating'
             ? Number(store.tt.colGap ?? 0)
@@ -424,7 +424,7 @@ function renderStep4Settings() {
   `
   ).join('');
 
-  const layout = se.seatingLayout || 'row_alternating';
+  const layout = se.seatingLayout || 'column_alternating';
   const isCol = layout === 'column_alternating';
   const layoutText = isCol ? 'Alternate by columns' : 'Alternate by rows';
   const colMin = isCol ? 0 : 1;
@@ -445,12 +445,12 @@ function renderStep4Settings() {
         <span class="field-label">How should courses be arranged in a room?</span>
         <div class="radio-group">
           <label class="radio-card">
-            <input type="radio" name="se-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
-            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Best with an empty column between students.</small></span>
+            <input type="radio" name="se-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
+            <span><strong>Alternate by columns (Default)</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Recommended with 1 empty row between students.</small></span>
           </label>
           <label class="radio-card">
-            <input type="radio" name="se-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
-            <span><strong>Alternate by columns</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Best with an empty row between students.</small></span>
+            <input type="radio" name="se-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
+            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Recommended with 1 empty column between students.</small></span>
           </label>
         </div>
       </div>
@@ -609,10 +609,26 @@ function renderStep6Generate() {
     se.job && (se.job.status === 'pending' || se.job.status === 'running')
   );
 
+  const curLayout = se.seatingLayout || 'column_alternating';
+  const isCol = curLayout === 'column_alternating';
+
   return `
     ${recBanner}
     <form class="card" id="se-form-generate">
-      <p>Pattern: <strong>${(se.seatingLayout || 'row_alternating') === 'column_alternating' ? 'Alternate by columns' : 'Alternate by rows'}</strong> · Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
+      <div class="field" style="margin-bottom:14px;">
+        <span class="field-label">How should students sit in each room?</span>
+        <div class="radio-group">
+          <label class="radio-card">
+            <input type="radio" name="se-gen-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
+            <span><strong>Alternate by columns (Default)</strong><br><small class="field-hint">Col 1: Course A, Col 2: Course B, Col 3: Course A (1 empty row between students).</small></span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="se-gen-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
+            <span><strong>Alternate by rows</strong><br><small class="field-hint">Row 1: Course A, Row 2: Course B, Row 3: Course A (1 empty column between students).</small></span>
+          </label>
+        </div>
+      </div>
+      <p id="se-gen-summary">Pattern: <strong>${isCol ? 'Alternate by columns' : 'Alternate by rows'}</strong> · Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
       <details class="accordion">
         <summary>Advanced options (solver &amp; time limit)</summary>
         <div class="accordion-body">
@@ -1480,16 +1496,45 @@ function attachSeatingHandlers(container) {
   // Step 6
   const formGen = document.getElementById('se-form-generate');
   if (formGen) {
+    let genLayoutChanged = false;
+    formGen.querySelectorAll('input[name="se-gen-layout"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        const nextLayout = r.value;
+        const isCol = nextLayout === 'column_alternating';
+        se.seatingLayout = nextLayout;
+        if (isCol) {
+          if (Number(se.gap) === 0 && Number(se.colGap) === 1) {
+            se.gap = 1;
+            se.colGap = 0;
+          }
+        } else {
+          if (Number(se.gap) === 1 && Number(se.colGap) === 0) {
+            se.gap = 0;
+            se.colGap = 1;
+          } else if (Number(se.colGap) < 1) {
+            se.colGap = 1;
+          }
+        }
+        genLayoutChanged = true;
+        const summary = document.getElementById('se-gen-summary');
+        if (summary) {
+          summary.innerHTML = `Pattern: <strong>${isCol ? 'Alternate by columns' : 'Alternate by rows'}</strong> · Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong>`;
+        }
+      });
+    });
+
     formGen.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!se.inputs || !se.runTimetable) {
+      if (genLayoutChanged || !se.inputs || !se.runTimetable) {
         try {
           await refreshSeatingReadiness();
+          genLayoutChanged = false;
         } catch (err) {
           showToast(err.message, 'error');
           return;
         }
       }
+      const layoutChoice = se.seatingLayout || 'column_alternating';
       se.method = formGen.querySelector('input[name="se-gen-method"]:checked').value;
       se.timeLimit = Number(document.getElementById('se-gen-limit').value);
       try {
@@ -1501,11 +1546,11 @@ function attachSeatingHandlers(container) {
             method: se.method,
             gap: Number(se.gap),
             col_gap:
-              (se.seatingLayout || 'row_alternating') === 'column_alternating'
+              layoutChoice === 'column_alternating'
                 ? Number(se.colGap)
                 : Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
-            seating_layout: se.seatingLayout || 'row_alternating',
+            seating_layout: layoutChoice,
             time_limit_seconds: se.timeLimit,
             seed: se.seed,
           }),

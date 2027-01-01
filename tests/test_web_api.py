@@ -156,6 +156,7 @@ def test_static_assets_and_bootstrap(live_server):
     assert status == 200
     assert hdrs.get("x-content-type-options") == "nosniff"
     assert hdrs.get("x-frame-options") == "SAMEORIGIN"
+    assert "no-cache" in (hdrs.get("cache-control") or "")
     html_text = html_bytes.decode("utf-8")
     assert "Smart Exam Planner" in html_text
     assert 'id="status-bar"' in html_text and "hidden" in html_text
@@ -170,8 +171,10 @@ def test_static_assets_and_bootstrap(live_server):
         "/static/js/seating.js",
         "/assets/fonts/SourceSans3-Regular.woff2",
     ):
-        st, _h, data = _http_req(f"{base_url}{path}")
+        st, asset_hdrs, data = _http_req(f"{base_url}{path}")
         assert st == 200 and len(data) > 100
+        if path.startswith("/static/"):
+            assert "no-cache" in (asset_hdrs.get("cache-control") or "")
         if path == "/static/js/ui.js":
             js_txt = data.decode("utf-8")
             assert "export function shortMethodInfo" in js_txt

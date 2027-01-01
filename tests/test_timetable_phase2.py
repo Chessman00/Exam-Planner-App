@@ -330,3 +330,9 @@ def test_recommend_methods_by_dataset_conditions():
     big_tt = solve_mrv_fc(big_inputs, big_settings, time_limit_seconds=10).plan
     m_big_seat, _ = recommend_seating_method(big_inputs, big_tt, gap=1, time_limit_seconds=30.0)
     assert m_big_seat in ("ga", "mrv_fc")
+
+    # University-scale (>500 students) chooses fast mrv_fc instead of GA
+    uni_ds = generate_dataset(600, seed=11)
+    uni_inputs, uni_settings = dataset_to_inputs(uni_ds)
+    m_uni_seat, _ = recommend_seating_method(uni_inputs, big_tt, gap=1, time_limit_seconds=60.0)
+    assert m_uni_seat == "mrv_fc"

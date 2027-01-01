@@ -588,13 +588,10 @@ export async function loadSampleDataIntoStore() {
   store.tt.waitMinutes = Number(settings.wait_minutes);
   store.tt.alpha = Number(settings.alpha);
   store.tt.beta = Number(settings.beta);
-  const layout = settings.seating_layout || 'row_alternating';
+  const layout = 'column_alternating';
   store.tt.seatingLayout = layout;
-  store.tt.gap = Number(settings.gap ?? (layout === 'column_alternating' ? 1 : 0));
-  store.tt.colGap =
-    layout === 'column_alternating'
-      ? Number(settings.col_gap ?? 0)
-      : Math.max(1, Number(settings.col_gap ?? 1));
+  store.tt.gap = 1;
+  store.tt.colGap = 0;
   store.tt.maxCoursesPerRoom = Number(settings.max_courses_per_room);
   const courseSections = {};
   for (const c of inputs.courses || []) {
@@ -630,11 +627,8 @@ export async function loadSampleDataIntoStore() {
     attendance: inputs.attendance,
   };
   store.se.seatingLayout = layout;
-  store.se.gap = Number(settings.gap ?? (layout === 'column_alternating' ? 1 : 0));
-  store.se.colGap =
-    layout === 'column_alternating'
-      ? Number(settings.col_gap ?? 0)
-      : Math.max(1, Number(settings.col_gap ?? 1));
+  store.se.gap = 1;
+  store.se.colGap = 0;
   store.se.maxCoursesPerRoom = Number(settings.max_courses_per_room);
   store.se.valid[2] = true;
   store.se.valid[3] = true;

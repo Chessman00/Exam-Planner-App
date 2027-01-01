@@ -750,10 +750,10 @@ def recommend_seating_method(
     """Pick the best seating solver ('mrv_fc' or 'ga') and explain why.
 
     Based on benchmark behaviour:
-      - Large campuses (>=100 students, >=8 rooms, <=85% peak utilisation, >=15 s)
+      - Medium-large campuses (100..500 students, >=8 rooms, <=85% peak utilisation, >=15 s)
         -> 'ga' (packs students into fewer rooms with higher seat utilisation).
-      - Tight capacities, small campuses, or short time budgets -> 'mrv_fc'
-        (sub-second 100% success up to 500+ students and exact infeasibility proof).
+      - University-scale (>500 students), tight capacities, small campuses, or short budgets
+        -> 'mrv_fc' (fast exact solver with 100% success up to 2,000+ students).
     """
     capacity = campus_capacity(
         inputs, gap=gap, col_gap=col_gap, seating_layout=seating_layout
@@ -780,7 +780,7 @@ def recommend_seating_method(
     n_students = len(inputs.students)
     n_rooms = len(inputs.rooms)
     if (
-        n_students >= 100
+        100 <= n_students <= 500
         and n_rooms >= 8
         and float(time_limit_seconds) >= 15.0
         and max_ratio <= 0.85
@@ -788,9 +788,9 @@ def recommend_seating_method(
     ):
         return (
             "ga",
-            f"Large campus ({n_students} students, {n_rooms} rooms, peak {max_ratio * 100:.0f}% full) — Genetic Algorithm packs students into fewer rooms with higher utilisation.",
+            f"Medium-large campus ({n_students} students, {n_rooms} rooms, peak {max_ratio * 100:.0f}% full) — Genetic Algorithm packs students into fewer rooms with higher utilisation.",
         )
     return (
         "mrv_fc",
-        f"Best fit for {n_students} students across {len(sessions)} session(s) — MRV + forward checking solves in sub-second time and handles tight or accessible rooms reliably.",
+        f"Best fit for {n_students} students across {len(sessions)} session(s) — MRV + forward checking solves fast and handles tight, accessible, and university-scale campuses reliably.",
     )
