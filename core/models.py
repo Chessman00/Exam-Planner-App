@@ -21,6 +21,11 @@ ALL_OUTCOMES = (
     OUTCOME_SEARCH_LIMIT,
 )
 
+# Allowed room seating alternation layouts (S3).
+SEATING_LAYOUT_ROW = "row_alternating"
+SEATING_LAYOUT_COLUMN = "column_alternating"
+VALID_SEATING_LAYOUTS = (SEATING_LAYOUT_ROW, SEATING_LAYOUT_COLUMN)
+
 
 @dataclass
 class Building:
@@ -101,6 +106,7 @@ class TimetableSettings:
     gap: int = 1
     max_courses_per_room: int = 2
     col_gap: int = 0
+    seating_layout: str = SEATING_LAYOUT_ROW
 
 
 @dataclass
@@ -187,6 +193,7 @@ def to_raw_inputs(
             "gap": int(settings.gap),
             "max_courses_per_room": int(settings.max_courses_per_room),
             "col_gap": int(settings.col_gap),
+            "seating_layout": str(getattr(settings, "seating_layout", SEATING_LAYOUT_ROW)),
         }
     return raw
 

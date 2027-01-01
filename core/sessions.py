@@ -332,10 +332,92 @@ def pattern_capacity(
     )
 
 
+def allowed_rows_in_room(
+    room: Room, blocked: set[tuple[int, int]], gap: int = 0
+) -> list[int]:
+    """Return allowed 1-based row indices in `room` under empty-row gap `gap`.
+
+    Used by column-alternating seating where `gap` is the secondary spacing axis.
+    """
+    if int(gap) <= 0:
+        return list(range(1, room.rows + 1))
+    non_blocked = [
+        row
+        for row in range(1, room.rows + 1)
+        if any((row, col) not in blocked for col in range(1, room.columns + 1))
+    ]
+    return non_blocked[:: int(gap) + 1]
+
+
+def usable_rows_in_column(
+    room: Room, blocked: set[tuple[int, int]], column: int, gap: int = 0
+) -> list[int]:
+    """Return non-blocked allowed row numbers in `column` from front to back (S5)."""
+    return [
+        row
+        for row in allowed_rows_in_room(room, blocked, gap=gap)
+        if (row, column) not in blocked
+    ]
+
+
+def usable_seats_in_column(
+    room: Room, blocked: set[tuple[int, int]], column: int, gap: int = 0
+) -> int:
+    """Count non-blocked allowed seats in `column` of `room` (S2, S4)."""
+    return len(usable_rows_in_column(room, blocked, column, gap=gap))
+
+
+def column_pattern_positions(
+    room: Room,
+    blocked: set[tuple[int, int]],
+    start_col: int,
+    col_gap: int = 0,
+    gap: int = 0,
+) -> list[int]:
+    """All occupied-column positions available from `start_col` under `(col_gap, gap)` (S4).
+
+    When `col_gap == 0`, returns all usable columns from `start_col` through the right
+    side of the room (skipping fully blocked columns so seating starts at Column 1).
+    When `col_gap > 0`, walks by `col_gap + 1` and stops at an unusable column.
+    """
+    if int(col_gap) == 0:
+        if usable_seats_in_column(room, blocked, start_col, gap=gap) == 0:
+            return []
+        return [
+            col
+            for col in range(start_col, room.columns + 1)
+            if usable_seats_in_column(room, blocked, col, gap=gap) > 0
+        ]
+    positions: list[int] = []
+    col = start_col
+    while col <= room.columns:
+        if usable_seats_in_column(room, blocked, col, gap=gap) == 0:
+            break
+        positions.append(col)
+        col += int(col_gap) + 1
+    return positions
+
+
 def best_usable_seats(
-    room: Room, blocked: set[tuple[int, int]], gap: int = 1, col_gap: int = 0
+    room: Room,
+    blocked: set[tuple[int, int]],
+    gap: int = 1,
+    col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> int:
     """Maximum students `room` can seat in one session under S2 and S4."""
+    if seating_layout == "column_alternating":
+        best = 0
+        for start_col in range(1, room.columns + 1):
+            seats = sum(
+                usable_seats_in_column(room, blocked, col, gap=gap)
+                for col in column_pattern_positions(
+                    room, blocked, start_col, col_gap=col_gap, gap=gap
+                )
+            )
+            if seats > best:
+                best = seats
+        return best
     best = 0
     for start_row in range(1, room.rows + 1):
         seats = pattern_capacity(room, blocked, start_row, gap, col_gap=col_gap)
@@ -355,14 +437,19 @@ def is_accessible_room(room: Room, buildings: list[Building]) -> bool:
 
 
 def campus_capacity(
-    inputs: ExamInputs, gap: int = 1, col_gap: int = 0
+    inputs: ExamInputs,
+    gap: int = 1,
+    col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> dict[str, int]:
     """Total usable seats, accessible seats, and room count across the campus."""
     total = 0
     accessible = 0
     for room in inputs.rooms:
         blocked = blocked_set_for_room(room, inputs.blocked)
-        seats = best_usable_seats(room, blocked, gap, col_gap=col_gap)
+        seats = best_usable_seats(
+            room, blocked, gap, col_gap=col_gap, seating_layout=seating_layout
+        )
         total += seats
         if is_accessible_room(room, inputs.buildings):
             accessible += seats

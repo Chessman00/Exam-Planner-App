@@ -176,13 +176,56 @@ def usable_columns(room, blocked_seats, row, col_gap=0):
     return columns
 
 
-def best_usable_seats(room, blocked_seats, gap, col_gap=0):
+def allowed_rows(room, blocked_seats, gap=0):
+    """Return allowed 1-based row numbers for `room` under empty-row gap `gap`."""
+    if int(gap) <= 0:
+        return list(range(1, room["rows"] + 1))
+    non_blocked = [
+        row
+        for row in range(1, room["rows"] + 1)
+        if any((row, col) not in blocked_seats for col in range(1, room["columns"] + 1))
+    ]
+    return non_blocked[:: int(gap) + 1]
+
+
+def usable_rows(room, blocked_seats, column, gap=0):
+    """Return the row numbers of one column that are not blocked, front to back (S2, S5)."""
+    rows = []
+    for row in allowed_rows(room, blocked_seats, gap=gap):
+        if (row, column) not in blocked_seats:
+            rows.append(row)
+    return rows
+
+
+def best_usable_seats(room, blocked_seats, gap, col_gap=0, seating_layout="row_alternating"):
     """Largest number of students one room can hold under the row and column rules (S3/S4, D4).
 
-    When `gap == 0`, every usable row in the room may be occupied (fully blocked rows
-    are simply skipped). When `gap > 0`, occupied rows are start, start + (gap + 1),
-    start + 2(gap + 1), ... stopping before any row with 0 usable seats.
+    For `row_alternating`:
+      When `gap == 0`, every usable row in the room may be occupied (fully blocked rows
+      are simply skipped). When `gap > 0`, occupied rows are start, start + (gap + 1),
+      start + 2(gap + 1), ... stopping before any row with 0 usable seats.
+    For `column_alternating`:
+      Symmetric transpose across columns using `col_gap` as the primary step and `gap`
+      as the secondary row gap.
     """
+    if seating_layout == "column_alternating":
+        if int(col_gap) == 0:
+            return sum(
+                len(usable_rows(room, blocked_seats, col, gap=gap))
+                for col in range(1, room["columns"] + 1)
+            )
+        best = 0
+        for start_col in range(1, room["columns"] + 1):
+            total = 0
+            col = start_col
+            while col <= room["columns"]:
+                seats_in_col = len(usable_rows(room, blocked_seats, col, gap=gap))
+                if seats_in_col == 0:
+                    break
+                total += seats_in_col
+                col += int(col_gap) + 1
+            best = max(best, total)
+        return best
     if int(gap) == 0:
         return sum(
             len(usable_columns(room, blocked_seats, row, col_gap=col_gap))
@@ -225,6 +268,7 @@ def read_settings(raw_inputs):
         "gap": int(settings.get("gap", 1)),
         "col_gap": int(settings.get("col_gap", 0)),
         "max_courses_per_room": int(settings.get("max_courses_per_room", 2)),
+        "seating_layout": str(settings.get("seating_layout", "row_alternating")),
     }
 
 
@@ -404,12 +448,19 @@ def check_t4_session_gap(student_exams, settings, durations):
 
 
 def check_t5_capacity(
-    rows, raw_inputs, attendance, students, gap=1, max_courses_per_room=2, col_gap=0
+    rows,
+    raw_inputs,
+    attendance,
+    students,
+    gap=1,
+    max_courses_per_room=2,
+    col_gap=0,
+    seating_layout="row_alternating",
 ):
     """T4/VT4: each session must fit the campus under the seating row and column rules.
 
     For every session (same date and start):
-      - enrolment <= sum over rooms of the best usable seats (under gap and col_gap),
+      - enrolment <= sum over rooms of the best usable seats (under gap, col_gap, layout),
       - flagged students <= the same kind of seats in accessible rooms only (S6),
       - number of courses <= max_courses_per_room x number of rooms (S3).
     The flagged-course limit is checked in check_t5_flagged_courses.
@@ -421,7 +472,13 @@ def check_t5_capacity(
     total_seats = 0
     accessible_seats = 0
     for key, room in rooms.items():
-        seats = best_usable_seats(room, blocked.get(key, set()), gap, col_gap=col_gap)
+        seats = best_usable_seats(
+            room,
+            blocked.get(key, set()),
+            gap,
+            col_gap=col_gap,
+            seating_layout=seating_layout,
+        )
         total_seats += seats
         if key in accessible:
             accessible_seats += seats
@@ -537,9 +594,10 @@ def verify_timetable(raw_inputs, timetable, skipped=(), reported_cost=None):
     gap = settings["gap"] if settings is not None else 1
     col_gap = settings["col_gap"] if settings is not None else 0
     max_courses = settings["max_courses_per_room"] if settings is not None else 2
+    seating_layout = settings["seating_layout"] if settings is not None else "row_alternating"
     violations += check_t5_capacity(rows, raw_inputs, attendance, students,
                                     gap=gap, max_courses_per_room=max_courses,
-                                    col_gap=col_gap)
+                                    col_gap=col_gap, seating_layout=seating_layout)
     violations += check_t5_flagged_courses(rows, raw_inputs, attendance, students,
                                            max_courses_per_room=max_courses)
     if reported_cost is not None and settings is not None:
@@ -915,6 +973,131 @@ def check_s5_order_and_fill(
     return violations
 
 
+def check_s3_courses_and_columns(label, room, seats, max_courses_per_room=2):
+    """S3 (column-alternating): in one room and session, at most max_courses_per_room
+    courses; each occupied column holds exactly one course; with two courses the
+    occupied columns alternate A-B-A-B."""
+    violations = []
+    where = room_label(room)
+    courses = sorted(set(s["course"] for s in seats))
+    if len(courses) > max_courses_per_room:
+        violations.append(make_violation("S3", label, where, (
+            "This room holds %d courses (%s); the limit is %d."
+            % (len(courses), ", ".join(courses), max_courses_per_room))))
+    courses_per_col = {}
+    for seat in seats:
+        courses_per_col.setdefault(seat["column"], set()).add(seat["course"])
+    for col in sorted(courses_per_col):
+        if len(courses_per_col[col]) > 1:
+            violations.append(make_violation("S3", label, where, (
+                "Column %d mixes courses %s; each column must hold one course."
+                % (col, ", ".join(sorted(courses_per_col[col]))))))
+    if len(courses) == 2:
+        cols = sorted(courses_per_col)
+        for i in range(len(cols) - 1):
+            here, there = courses_per_col[cols[i]], courses_per_col[cols[i + 1]]
+            if len(here) == 1 and here == there:
+                violations.append(make_violation("S3", label, where, (
+                    "Columns %d and %d both hold %s; with two courses the columns must "
+                    "alternate A-B-A-B." % (cols[i], cols[i + 1], next(iter(here))))))
+    return violations
+
+
+def check_s4_col_gaps_primary(label, room, seats, col_gap, room_obj=None, blocked_seats=None, gap=0):
+    """S4 (column-alternating): consecutive occupied columns are exactly col_gap + 1 apart.
+
+    When `col_gap == 0`, skipping intermediate columns with 0 usable seats under `gap`
+    (100% blocked) is permitted.
+    """
+    violations = []
+    cols = sorted(set(s["column"] for s in seats))
+    blocked_set = blocked_seats or set()
+    for i in range(len(cols) - 1):
+        distance = cols[i + 1] - cols[i]
+        if distance != int(col_gap) + 1:
+            if int(col_gap) == 0 and distance > 1 and room_obj is not None:
+                all_blocked = all(
+                    len(usable_rows(room_obj, blocked_set, c, gap=gap)) == 0
+                    for c in range(cols[i] + 1, cols[i + 1])
+                )
+                if all_blocked:
+                    continue
+            violations.append(make_violation("S4", label, room_label(room), (
+                "Occupied columns %d and %d have %d empty column(s) between them; "
+                "exactly %d is required." % (cols[i], cols[i + 1], distance - 1, int(col_gap)))))
+    return violations
+
+
+def check_s4_row_gaps_secondary(label, room_key, seats, room, blocked_seats, gap):
+    """S4 (column-alternating secondary): when gap > 0, consecutive occupied rows in a room
+    must have at least gap non-fully-blocked empty rows strictly between them."""
+    violations = []
+    if int(gap) <= 0 or room is None:
+        return violations
+    occupied_rows = sorted(set(s["row"] for s in seats))
+    if len(occupied_rows) < 2:
+        return violations
+    non_fully_blocked = {
+        row
+        for row in range(1, room["rows"] + 1)
+        if any((row, col) not in blocked_seats for col in range(1, room["columns"] + 1))
+    }
+    for i in range(len(occupied_rows) - 1):
+        top_row, bot_row = occupied_rows[i], occupied_rows[i + 1]
+        empty_between = sum(
+            1 for row in range(top_row + 1, bot_row) if row in non_fully_blocked
+        )
+        if empty_between < int(gap):
+            violations.append(make_violation(
+                "S4",
+                label,
+                room_label(room_key),
+                (
+                    "Occupied rows %d and %d have %d empty row(s) between them; "
+                    "at least %d empty row(s) must sit between occupied rows."
+                    % (top_row, bot_row, empty_between, int(gap))
+                ),
+            ))
+    return violations
+
+
+def check_s5_order_and_fill_columns(
+    label, room_key, course, seats, room, blocked_seats, students, gap=0
+):
+    """S5 (column-alternating): inside one room and course, students are in name order A-Z
+    (case-insensitive, ties by roll_no) filling left to right by column, front to back
+    within each column, skipping blocked seats."""
+    violations = []
+    where = room_label(room_key)
+    seats = sorted(seats, key=lambda s: (s["column"], s["row"]))
+    actual_order = [s["roll"] for s in seats]
+    expected_order = sorted(actual_order,
+                            key=lambda roll: name_order_key(roll, students, roll))
+    if actual_order != expected_order:
+        for position in range(len(actual_order)):
+            if actual_order[position] != expected_order[position]:
+                seat = seats[position]
+                violations.append(make_violation("S5", label, where, (
+                    "Course %s is not in name order: row %d, column %d holds %s but "
+                    "should hold %s." % (course, seat["row"], seat["column"],
+                                         actual_order[position], expected_order[position]))))
+                break
+    if room is None:
+        return violations
+    course_cols = sorted(set(s["column"] for s in seats))
+    usable_in_order = []
+    for col in course_cols:
+        for row in usable_rows(room, blocked_seats, col, gap=gap):
+            usable_in_order.append((row, col))
+    expected_seats = usable_in_order[:len(seats)]
+    actual_seats = [(s["row"], s["column"]) for s in seats]
+    if actual_seats != expected_seats:
+        violations.append(make_violation("S5", label, where, (
+            "Course %s leaves an empty usable seat before its last student; seats must "
+            "fill column by column, front to back." % course)))
+    return violations
+
+
 def check_s6_accessibility(seat_rows, students, accessible):
     """S6: a flagged student sits only in an accessible room (floor 0, building with a
     ramp and medical assistance)."""
@@ -929,13 +1112,22 @@ def check_s6_accessibility(seat_rows, students, accessible):
     return violations
 
 
-def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2, col_gap=0):
+def verify_seating(
+    raw_inputs,
+    timetable,
+    seating,
+    gap=1,
+    max_courses_per_room=2,
+    col_gap=0,
+    seating_layout="row_alternating",
+):
     """Check a seating plan against S2-S6, recomputed from the raw inputs.
 
     Inputs: raw_inputs (plain dicts; settings may be None), timetable (list of dicts),
     seating (list of dicts), gap (empty rows between occupied rows, S4),
     max_courses_per_room (S3, default 2 — the verifier uses it only for S3 checks),
-    col_gap (minimum empty columns between occupied columns, S4/V6, default 0).
+    col_gap (minimum empty columns between occupied columns, S4/V6, default 0),
+    seating_layout ("row_alternating" or "column_alternating", default "row_alternating").
     Sessions come from the timetable via S1 overlapping-window union.
     Timetable rules (T2-T5) are not re-checked here; verify_timetable does that.
     Output: list of violation dicts; empty means verified.
@@ -964,17 +1156,30 @@ def verify_seating(raw_inputs, timetable, seating, gap=1, max_courses_per_room=2
         seats = by_room[(label, room_key)]
         room_obj = rooms.get(room_key)
         room_blocked = blocked.get(room_key, set())
-        violations += check_s3_courses_and_rows(label, room_key, seats, max_courses_per_room)
-        violations += check_s4_row_gaps(
-            label, room_key, seats, gap,
-            room_obj=room_obj, blocked_seats=room_blocked, col_gap=col_gap,
-        )
-        violations += check_s4_col_gaps(label, room_key, seats, room_obj, room_blocked, col_gap)
-        by_course = group_by(seats, lambda r: r["course"])
-        for course in sorted(by_course):
-            violations += check_s5_order_and_fill(
-                label, room_key, course, by_course[course], room_obj,
-                room_blocked, students, col_gap=col_gap)
+        if seating_layout == "column_alternating":
+            violations += check_s3_courses_and_columns(label, room_key, seats, max_courses_per_room)
+            violations += check_s4_col_gaps_primary(
+                label, room_key, seats, col_gap,
+                room_obj=room_obj, blocked_seats=room_blocked, gap=gap,
+            )
+            violations += check_s4_row_gaps_secondary(label, room_key, seats, room_obj, room_blocked, gap)
+            by_course = group_by(seats, lambda r: r["course"])
+            for course in sorted(by_course):
+                violations += check_s5_order_and_fill_columns(
+                    label, room_key, course, by_course[course], room_obj,
+                    room_blocked, students, gap=gap)
+        else:
+            violations += check_s3_courses_and_rows(label, room_key, seats, max_courses_per_room)
+            violations += check_s4_row_gaps(
+                label, room_key, seats, gap,
+                room_obj=room_obj, blocked_seats=room_blocked, col_gap=col_gap,
+            )
+            violations += check_s4_col_gaps(label, room_key, seats, room_obj, room_blocked, col_gap)
+            by_course = group_by(seats, lambda r: r["course"])
+            for course in sorted(by_course):
+                violations += check_s5_order_and_fill(
+                    label, room_key, course, by_course[course], room_obj,
+                    room_blocked, students, col_gap=col_gap)
 
     violations += check_s6_accessibility(seat_rows, students, accessible)
     return violations

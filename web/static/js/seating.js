@@ -87,8 +87,13 @@ export function syncSeatingHandoff() {
       se.valid[2] = true;
       se.valid[3] = true;
       if (store.tt) {
+        const ttLayout = store.tt.seatingLayout || 'row_alternating';
+        se.seatingLayout = ttLayout;
         se.gap = Number(store.tt.gap ?? 0);
-        se.colGap = Math.max(1, Number(store.tt.colGap ?? 1));
+        se.colGap =
+          ttLayout === 'column_alternating'
+            ? Number(store.tt.colGap ?? 0)
+            : Math.max(1, Number(store.tt.colGap ?? 1));
         se.maxCoursesPerRoom = Number(store.tt.maxCoursesPerRoom ?? 2);
       }
       se.valid[4] = true;
@@ -145,8 +150,13 @@ export async function restoreSeatingRun(runId, preloaded = null) {
     se.runTimetable = payload.timetable;
     se.campus = { buildings: inp.buildings, rooms: inp.rooms, blocked: inp.blocked };
     se.people = { students: inp.students, attendance: inp.attendance };
+    const layout = payload.seating_layout || 'row_alternating';
+    se.seatingLayout = layout;
     se.gap = Number(payload.gap ?? 0);
-    se.colGap = Math.max(1, Number(payload.col_gap ?? 1));
+    se.colGap =
+      layout === 'column_alternating'
+        ? Number(payload.col_gap ?? 0)
+        : Math.max(1, Number(payload.col_gap ?? 1));
     se.maxCoursesPerRoom = Number(payload.max_courses_per_room ?? 2);
     se.timeLimit = Number(payload.time_limit_seconds ?? 60);
     se.seed = Number(payload.seed ?? 42);
@@ -414,22 +424,46 @@ function renderStep4Settings() {
   `
   ).join('');
 
+  const layout = se.seatingLayout || 'row_alternating';
+  const isCol = layout === 'column_alternating';
+  const layoutText = isCol ? 'Alternate by columns' : 'Alternate by rows';
+  const colMin = isCol ? 0 : 1;
+  const colHint = isCol
+    ? 'Empty columns between occupied columns (0–5)'
+    : 'Minimum 1 empty column between students (1–5)';
+  const rowHint = isCol
+    ? 'Minimum empty rows between students in the same column (0–5)'
+    : 'Empty rows between occupied rows (0–5)';
+
   const okBanner = se.valid[4]
-    ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> Row gap ${se.gap} · Column gap ${se.colGap} · Max courses/room ${se.maxCoursesPerRoom} · ${esc(humanMethodName(se.method))} · ${se.timeLimit} s.</div></div>`
+    ? `<div class="alert alert-ok"><div><strong>${esc(guide.looks_good)}</strong> ${esc(layoutText)} · Row gap ${se.gap} · Column gap ${se.colGap} · Max courses/room ${se.maxCoursesPerRoom} · ${esc(humanMethodName(se.method))} · ${se.timeLimit} s.</div></div>`
     : '';
 
   return `
     <form class="card" id="se-form-settings">
+      <div class="field" style="margin-bottom:16px;">
+        <span class="field-label">How should courses be arranged in a room?</span>
+        <div class="radio-group">
+          <label class="radio-card">
+            <input type="radio" name="se-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
+            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Best with an empty column between students.</small></span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="se-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
+            <span><strong>Alternate by columns</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Best with an empty row between students.</small></span>
+          </label>
+        </div>
+      </div>
       <div class="form-grid-3">
         <div class="field">
           <label class="field-label" for="se-gap">Empty-row gap</label>
           ${renderNumberStepper({ id: 'se-gap', value: se.gap, min: 0, max: 5, step: 1 })}
-          <span class="field-hint">Empty rows between occupied rows (0–5)</span>
+          <span class="field-hint" id="se-gap-hint">${esc(rowHint)}</span>
         </div>
         <div class="field">
           <label class="field-label" for="se-col-gap">Empty-column gap</label>
-          ${renderNumberStepper({ id: 'se-col-gap', value: se.colGap, min: 1, max: 5, step: 1, required: true })}
-          <span class="field-hint">Minimum 1 empty column between students (1–5)</span>
+          ${renderNumberStepper({ id: 'se-col-gap', value: se.colGap, min: colMin, max: 5, step: 1, required: true })}
+          <span class="field-hint" id="se-col-gap-hint">${esc(colHint)}</span>
         </div>
         <div class="field">
           <label class="field-label" for="se-max-courses">Max courses per room</label>
@@ -578,7 +612,7 @@ function renderStep6Generate() {
   return `
     ${recBanner}
     <form class="card" id="se-form-generate">
-      <p>Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
+      <p>Pattern: <strong>${(se.seatingLayout || 'row_alternating') === 'column_alternating' ? 'Alternate by columns' : 'Alternate by rows'}</strong> · Row gap: <strong>${se.gap}</strong> · Column gap: <strong>${se.colGap}</strong> · Max courses/room: <strong>${se.maxCoursesPerRoom}</strong></p>
       <details class="accordion">
         <summary>Advanced options (solver &amp; time limit)</summary>
         <div class="accordion-body">
@@ -1042,8 +1076,12 @@ async function refreshSeatingReadiness() {
       people: se.people,
       courses: coursesMeta,
       gap: Number(se.gap),
-      col_gap: Math.max(1, Number(se.colGap)),
+      col_gap:
+        (se.seatingLayout || 'row_alternating') === 'column_alternating'
+          ? Number(se.colGap)
+          : Math.max(1, Number(se.colGap)),
       max_courses_per_room: se.maxCoursesPerRoom,
+      seating_layout: se.seatingLayout || 'row_alternating',
       source: se.source === 'upload' ? 'upload' : 'handoff',
       time_limit_seconds: se.timeLimit,
     }),
@@ -1358,20 +1396,65 @@ function attachSeatingHandlers(container) {
   // Step 4
   const formSettings = document.getElementById('se-form-settings');
   if (formSettings) {
+    formSettings.querySelectorAll('input[name="se-seating-layout"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        const isCol = r.value === 'column_alternating';
+        const gapEl = document.getElementById('se-gap');
+        const colEl = document.getElementById('se-col-gap');
+        const gapHint = document.getElementById('se-gap-hint');
+        const colHint = document.getElementById('se-col-gap-hint');
+        if (colEl) colEl.min = isCol ? '0' : '1';
+        if (isCol) {
+          if (Number(gapEl.value) === 0 && Number(colEl.value) === 1) {
+            gapEl.value = '1';
+            colEl.value = '0';
+          }
+        } else {
+          if (Number(gapEl.value) === 1 && Number(colEl.value) === 0) {
+            gapEl.value = '0';
+            colEl.value = '1';
+          } else if (Number(colEl.value) < 1) {
+            colEl.value = '1';
+          }
+        }
+        if (gapHint) {
+          gapHint.textContent = isCol
+            ? 'Minimum empty rows between students in the same column (0–5)'
+            : 'Empty rows between occupied rows (0–5)';
+        }
+        if (colHint) {
+          colHint.textContent = isCol
+            ? 'Empty columns between occupied columns (0–5)'
+            : 'Minimum 1 empty column between students (1–5)';
+        }
+      });
+    });
+
     formSettings.addEventListener('submit', (e) => {
       e.preventDefault();
+      const layoutEl = formSettings.querySelector('input[name="se-seating-layout"]:checked');
+      const seatingLayout = layoutEl ? layoutEl.value : 'row_alternating';
+      const isCol = seatingLayout === 'column_alternating';
       const gap = Number(document.getElementById('se-gap').value);
       const colGap = Number(document.getElementById('se-col-gap').value);
       const maxC = Number(document.getElementById('se-max-courses').value);
-      if (!Number.isFinite(colGap) || colGap < 1 || colGap > 5) {
-        showToast('Column gap must be at least 1 (1–5).', 'error');
+      if (!Number.isFinite(colGap) || colGap < (isCol ? 0 : 1) || colGap > 5) {
+        showToast(
+          isCol ? 'Column gap must be between 0 and 5.' : 'Column gap must be at least 1 (1–5).',
+          'error'
+        );
         return;
       }
       if (!Number.isFinite(gap) || gap < 0 || gap > 5) {
         showToast('Empty-row gap must be between 0 and 5.', 'error');
         return;
       }
-      const changed = gap !== se.gap || colGap !== se.colGap || maxC !== se.maxCoursesPerRoom;
+      const changed =
+        seatingLayout !== (se.seatingLayout || 'row_alternating') ||
+        gap !== se.gap ||
+        colGap !== se.colGap ||
+        maxC !== se.maxCoursesPerRoom;
+      se.seatingLayout = seatingLayout;
       se.gap = gap;
       se.colGap = colGap;
       se.maxCoursesPerRoom = maxC;
@@ -1417,8 +1500,12 @@ function attachSeatingHandlers(container) {
             run_timetable: se.runTimetable,
             method: se.method,
             gap: Number(se.gap),
-            col_gap: Math.max(1, Number(se.colGap)),
+            col_gap:
+              (se.seatingLayout || 'row_alternating') === 'column_alternating'
+                ? Number(se.colGap)
+                : Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
+            seating_layout: se.seatingLayout || 'row_alternating',
             time_limit_seconds: se.timeLimit,
             seed: se.seed,
           }),
@@ -1591,8 +1678,12 @@ function attachSeatingHandlers(container) {
             run_timetable: se.runTimetable,
             assignments: se.assignments,
             gap: Number(se.gap),
-            col_gap: Math.max(1, Number(se.colGap)),
+            col_gap:
+              (se.seatingLayout || 'row_alternating') === 'column_alternating'
+                ? Number(se.colGap)
+                : Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
+            seating_layout: se.seatingLayout || 'row_alternating',
           };
       const evaluated = await apiJson('/api/seating/evaluate', {
         method: 'POST',
@@ -1633,8 +1724,12 @@ function attachSeatingHandlers(container) {
             run_timetable: se.runTimetable,
             assignments: se.assignments,
             gap: Number(se.gap),
-            col_gap: Math.max(1, Number(se.colGap)),
+            col_gap:
+              (se.seatingLayout || 'row_alternating') === 'column_alternating'
+                ? Number(se.colGap)
+                : Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
+            seating_layout: se.seatingLayout || 'row_alternating',
           };
       const evaluated = await apiJson('/api/seating/evaluate', {
         method: 'POST',
@@ -1679,8 +1774,12 @@ function attachSeatingHandlers(container) {
             run_timetable: se.runTimetable,
             assignments: se.assignments,
             gap: Number(se.gap),
-            col_gap: Math.max(1, Number(se.colGap)),
+            col_gap:
+              (se.seatingLayout || 'row_alternating') === 'column_alternating'
+                ? Number(se.colGap)
+                : Math.max(1, Number(se.colGap)),
             max_courses_per_room: se.maxCoursesPerRoom,
+            seating_layout: se.seatingLayout || 'row_alternating',
             method: se.resultMeta?.method || 'mrv_fc',
             duration_seconds: se.resultMeta?.duration_seconds || 0,
           };

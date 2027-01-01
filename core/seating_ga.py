@@ -185,6 +185,7 @@ def solve_ga(
     seed: int = 42,
     progress_callback: Optional[Callable[[int, int, tuple[int, int]], None]] = None,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> SolverResult:
     """Genetic algorithm seating solver across all sessions in one run (S1-S7)."""
     started = clock.perf_counter()
@@ -211,7 +212,11 @@ def solve_ga(
         )
 
     ctx = build_seating_context(
-        inputs, gap=gap, max_courses_per_room=max_courses_per_room, col_gap=col_gap
+        inputs,
+        gap=gap,
+        max_courses_per_room=max_courses_per_room,
+        col_gap=col_gap,
+        seating_layout=seating_layout,
     )
     sessions = group_sessions(timetable, ctx)
     all_seats = []
@@ -259,6 +264,7 @@ def solve_ga(
         gap=gap,
         max_courses_per_room=max_courses_per_room,
         col_gap=col_gap,
+        seating_layout=seating_layout,
     )
     duration = clock.perf_counter() - started
     stats = {

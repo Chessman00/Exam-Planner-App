@@ -105,12 +105,15 @@ def build_context(inputs, settings):
             slots.append(slot)
     slot_order = {slot: position for position, slot in enumerate(slots)}
 
-    # D3/D18: per-session limits under the configured gap, col_gap & max_courses_per_room.
+    # D3/D18: per-session limits under the configured gap, col_gap, max_courses_per_room & layout.
     # Passing these is a NECESSARY condition; MRV seating verifies feasibility before release (T4).
     gap = int(getattr(settings, "gap", 1))
     col_gap = int(getattr(settings, "col_gap", 0))
     max_c = int(getattr(settings, "max_courses_per_room", 2))
-    capacity = campus_capacity(inputs, gap=gap, col_gap=col_gap)
+    seating_layout = str(getattr(settings, "seating_layout", "row_alternating"))
+    capacity = campus_capacity(
+        inputs, gap=gap, col_gap=col_gap, seating_layout=seating_layout
+    )
     return {
         "courses": courses,
         "duration": duration,
@@ -123,6 +126,7 @@ def build_context(inputs, settings):
         "gap": gap,
         "col_gap": col_gap,
         "max_courses_per_room": max_c,
+        "seating_layout": seating_layout,
         "total_seats": capacity["total_seats"],
         "accessible_seats": capacity["accessible_seats"],
         "max_courses": max_c * capacity["room_count"],
@@ -409,6 +413,7 @@ def check_sessions_seatable(plan, inputs, settings, deadline=None, per_session_l
     gap = int(getattr(settings, "gap", 1))
     col_gap = int(getattr(settings, "col_gap", 0))
     max_c = int(getattr(settings, "max_courses_per_room", 2))
+    seating_layout = str(getattr(settings, "seating_layout", "row_alternating"))
     by_session = {}
     for entry in plan:
         by_session.setdefault((entry.date, entry.start), []).append(entry)
@@ -442,7 +447,7 @@ def check_sessions_seatable(plan, inputs, settings, deadline=None, per_session_l
 
         res = solve_session_seating(
             inputs, session_entries, gap=gap, max_courses_per_room=max_c,
-            time_limit_seconds=limit, col_gap=col_gap,
+            time_limit_seconds=limit, col_gap=col_gap, seating_layout=seating_layout,
         )
         if res.outcome == OUTCOME_VERIFIED:
             if cache is not None:

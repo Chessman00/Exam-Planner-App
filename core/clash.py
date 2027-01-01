@@ -521,21 +521,33 @@ def student_load_messages(ctx, per_day, n_dates):
 # Seating step 5: readiness check (D19)
 # ===========================================================================
 
-def seating_readiness(inputs, timetable, gap=1, max_courses_per_room=2, col_gap=0):
+def seating_readiness(
+    inputs, timetable, gap=1, max_courses_per_room=2, col_gap=0, seating_layout="row_alternating"
+):
     """Seating step 5: checks on the timetable and campus before seating (D19)."""
     items = []
     items += seating_t3_messages(inputs, timetable)
     items += seating_t4_messages(inputs, timetable)
     items += seating_overlap_messages(timetable)
     items += seating_capacity_messages(
-        inputs, timetable, gap, max_courses_per_room, col_gap=col_gap
+        inputs,
+        timetable,
+        gap,
+        max_courses_per_room,
+        col_gap=col_gap,
+        seating_layout=seating_layout,
     )
     if not any(item["level"] == "error" for item in items):
         sessions = set((e.date, e.start) for e in timetable)
+        layout_label = (
+            "alternating by columns"
+            if seating_layout == "column_alternating"
+            else "alternating by rows"
+        )
         gap_text = (
-            "an empty-row gap of %d and empty-column gap of %d" % (gap, col_gap)
+            "an empty-row gap of %d, empty-column gap of %d (%s)" % (gap, col_gap, layout_label)
             if int(col_gap) > 0
-            else "an empty-row gap of %d" % gap
+            else "an empty-row gap of %d (%s)" % (gap, layout_label)
         )
         items.insert(0, message("ok", "S1-S7", (
             "Ready: %d exams in %d sessions fit the campus with %s."
@@ -637,9 +649,13 @@ def seating_overlap_messages(timetable):
     return items
 
 
-def seating_capacity_messages(inputs, timetable, gap, max_courses_per_room=2, col_gap=0):
+def seating_capacity_messages(
+    inputs, timetable, gap, max_courses_per_room=2, col_gap=0, seating_layout="row_alternating"
+):
     """S2/S3/S6: each session must fit the campus with the chosen row/column gaps (D18)."""
-    capacity = campus_capacity(inputs, gap=gap, col_gap=col_gap)
+    capacity = campus_capacity(
+        inputs, gap=gap, col_gap=col_gap, seating_layout=seating_layout
+    )
     accessible_rooms = sum(1 for room in inputs.rooms
                            if is_accessible_room(room, inputs.buildings))
     flagged_rolls = set(s.roll_no for s in inputs.students if s.requires_accessible_ground_floor)
@@ -723,7 +739,13 @@ def recommend_timetable_method(inputs, settings, time_limit_seconds=60.0):
 
 
 def recommend_seating_method(
-    inputs, timetable, gap=1, max_courses_per_room=2, time_limit_seconds=60.0, col_gap=0
+    inputs,
+    timetable,
+    gap=1,
+    max_courses_per_room=2,
+    time_limit_seconds=60.0,
+    col_gap=0,
+    seating_layout="row_alternating",
 ):
     """Pick the best seating solver ('mrv_fc' or 'ga') and explain why.
 
@@ -733,7 +755,9 @@ def recommend_seating_method(
       - Tight capacities, small campuses, or short time budgets -> 'mrv_fc'
         (sub-second 100% success up to 500+ students and exact infeasibility proof).
     """
-    capacity = campus_capacity(inputs, gap=gap, col_gap=col_gap)
+    capacity = campus_capacity(
+        inputs, gap=gap, col_gap=col_gap, seating_layout=seating_layout
+    )
     flagged_rolls = {s.roll_no for s in inputs.students if s.requires_accessible_ground_floor}
     sessions = seating_sessions(timetable)
     max_ratio = 0.0

@@ -828,3 +828,29 @@ def test_standalone_worker_entrypoint_starts_and_stops_cleanly(tmp_path):
     assert not thread.is_alive()
     assert result_box == [0]
     assert get_worker_health()["healthy"] is False
+
+
+def test_get_system_status_reports_external_worker_healthy_in_cloud_mode(tmp_path):
+    from cloud.jobs import get_system_status
+    from cloud.config import AppConfig
+
+    cfg = AppConfig(
+        mode="cloud",
+        worker_enabled=False,
+        cloud_storage_bucket="bkt",
+        cloud_db_url="postgresql://u:p@localhost:5432/db",
+        cloud_queue_url="https://sqs.us-east-1.amazonaws.com/123456789012/q",
+    )
+    factory, _sql, sqlite_conn = _make_fake_pg_factory()
+    db = PostgresDatabase(conn_factory=factory)
+    try:
+        status = get_system_status(
+            services={"config": cfg, "database": db, "worker": None, "workers": []}
+        )
+        assert status["mode"] == "CLOUD"
+        assert status["worker_health"]["healthy"] is True
+        assert status["worker_health"]["status"] == "healthy (external worker)"
+        assert status["worker_health"]["worker_id"] == "external"
+    finally:
+        db.close()
+        sqlite_conn.close()

@@ -470,3 +470,108 @@ def test_gap_zero_starts_at_row1_skipping_fully_blocked_row2_ga():
     assert 1 in occupied_rows
     assert 2 not in occupied_rows
     _assert_col_gap_respected(result.plan, 1)
+
+
+# ---------------------------------------------------------------------------
+# Column-alternating seating layout (S3/S4/S5 transpose)
+# ---------------------------------------------------------------------------
+
+def _assert_column_alternation(plan):
+    """Verify every column in a (session, room) holds 1 course, and 2 courses alternate."""
+    for seats in rooms_by_session(plan).values():
+        courses_per_col = {}
+        for s in seats:
+            courses_per_col.setdefault(s.column, set()).add(s.course_code)
+        for col, courses in courses_per_col.items():
+            assert len(courses) == 1, f"Column {col} mixes {courses}"
+        all_courses = set().union(*courses_per_col.values())
+        if len(all_courses) == 2:
+            cols = sorted(courses_per_col)
+            for c1, c2 in zip(cols, cols[1:]):
+                assert courses_per_col[c1] != courses_per_col[c2], (
+                    f"Adjacent occupied columns {c1} and {c2} hold same course"
+                )
+
+
+def two_course_column_case(per_course=6, gap_test_blocked=False):
+    from datetime import date, time
+    from core.models import Course, TimetableEntry
+    buildings = [Building("B1", "Main Block", 1, True, True)]
+    rooms = [Room("B1", "R001", 0, 6, 6)]
+    blocked = [BlockedSeat("B1", "R001", 1, 2)] if gap_test_blocked else []
+    students = [
+        Student(f"A{i:02d}", f"Alpha {i:02d}", i == 1) for i in range(1, per_course + 1)
+    ] + [
+        Student(f"B{i:02d}", f"Beta {i:02d}", False) for i in range(1, per_course + 1)
+    ]
+    attendance = {
+        "AI101": [f"A{i:02d}" for i in range(1, per_course + 1)],
+        "CS101": [f"B{i:02d}" for i in range(1, per_course + 1)],
+    }
+    courses = [Course("AI101", 60), Course("CS101", 60)]
+    inputs = ExamInputs(buildings, rooms, blocked, courses, students, attendance)
+    day, start, end = date(2027, 1, 11), time(9, 0), time(10, 0)
+    timetable = [
+        TimetableEntry("AI101", day, 0, start, end, per_course),
+        TimetableEntry("CS101", day, 0, start, end, per_course),
+    ]
+    return inputs, timetable
+
+
+@pytest.mark.parametrize("gap,col_gap,per_course", [(1, 0, 8), (0, 1, 6)])
+@pytest.mark.parametrize("method,solver", SOLVERS, ids=IDS)
+def test_column_alternating_backtracking(method, solver, gap, col_gap, per_course):
+    """plain and mrv_fc produce verified column-alternating layouts (with accessible student)."""
+    inputs, timetable = two_course_column_case(per_course=per_course, gap_test_blocked=True)
+    res = solver(
+        inputs,
+        timetable,
+        gap=gap,
+        max_courses_per_room=2,
+        col_gap=col_gap,
+        seating_layout="column_alternating",
+    )
+    assert res.outcome == "verified", res.violations
+    assert (
+        verify_seating(
+            to_raw_inputs(inputs),
+            timetable_to_dicts(timetable),
+            seating_to_dicts(res.plan),
+            gap=gap,
+            max_courses_per_room=2,
+            col_gap=col_gap,
+            seating_layout="column_alternating",
+        )
+        == []
+    )
+    _assert_column_alternation(res.plan)
+
+
+@pytest.mark.parametrize("gap,col_gap,per_course", [(1, 0, 8), (0, 1, 6)])
+def test_column_alternating_ga(gap, col_gap, per_course):
+    """GA produces verified column-alternating layouts with accessible students."""
+    from core import seating_ga
+    inputs, timetable = two_course_column_case(per_course=per_course, gap_test_blocked=True)
+    res = seating_ga.solve_ga(
+        inputs,
+        timetable,
+        gap=gap,
+        max_courses_per_room=2,
+        col_gap=col_gap,
+        seating_layout="column_alternating",
+        time_limit_seconds=30,
+    )
+    assert res.outcome == "verified", res.violations
+    assert (
+        verify_seating(
+            to_raw_inputs(inputs),
+            timetable_to_dicts(timetable),
+            seating_to_dicts(res.plan),
+            gap=gap,
+            max_courses_per_room=2,
+            col_gap=col_gap,
+            seating_layout="column_alternating",
+        )
+        == []
+    )
+    _assert_column_alternation(res.plan)

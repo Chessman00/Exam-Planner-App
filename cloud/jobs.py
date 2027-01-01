@@ -136,6 +136,7 @@ def serialize_settings(settings: TimetableSettings) -> dict[str, Any]:
         "gap": int(settings.gap),
         "max_courses_per_room": int(settings.max_courses_per_room),
         "col_gap": int(getattr(settings, "col_gap", 0)),
+        "seating_layout": str(getattr(settings, "seating_layout", "row_alternating")),
     }
 
 
@@ -151,6 +152,7 @@ def deserialize_settings(data: dict[str, Any]) -> TimetableSettings:
         gap=int(data.get("gap", 1)),
         max_courses_per_room=int(data.get("max_courses_per_room", 2)),
         col_gap=int(data.get("col_gap", 0)),
+        seating_layout=str(data.get("seating_layout") or "row_alternating"),
     )
 
 
@@ -248,6 +250,7 @@ def compute_timetable_room_allocations(
     gap = int(getattr(settings, "gap", 1))
     col_gap = int(getattr(settings, "col_gap", 0))
     max_c = int(getattr(settings, "max_courses_per_room", 2))
+    seating_layout = str(getattr(settings, "seating_layout", "row_alternating"))
 
     building_names = {str(b.building_id): str(b.name).strip() for b in inputs.buildings}
     room_floors = {
@@ -289,6 +292,7 @@ def compute_timetable_room_allocations(
             max_courses_per_room=max_c,
             col_gap=col_gap,
             time_limit_seconds=2.0,
+            seating_layout=seating_layout,
         )
         if res.outcome != OUTCOME_VERIFIED or not res.plan:
             ga_res = core_seat_ga.solve_ga(
@@ -299,6 +303,7 @@ def compute_timetable_room_allocations(
                 col_gap=col_gap,
                 time_limit_seconds=2.0,
                 seed=42,
+                seating_layout=seating_layout,
             )
             if ga_res.outcome == OUTCOME_VERIFIED and ga_res.plan:
                 res = ga_res
@@ -525,6 +530,7 @@ def execute_job_payload(
         gap = int(payload.get("gap", 1))
         max_courses_per_room = int(payload.get("max_courses_per_room", 2))
         col_gap = int(payload.get("col_gap", 0))
+        seating_layout = str(payload.get("seating_layout") or "row_alternating")
         if method == "plain":
             result = core_seat_bt.solve_plain(
                 inputs,
@@ -533,6 +539,7 @@ def execute_job_payload(
                 max_courses_per_room=max_courses_per_room,
                 col_gap=col_gap,
                 time_limit_seconds=time_limit,
+                seating_layout=seating_layout,
             )
         elif method == "mrv_fc":
             result = core_seat_bt.solve_mrv_fc(
@@ -542,6 +549,7 @@ def execute_job_payload(
                 max_courses_per_room=max_courses_per_room,
                 col_gap=col_gap,
                 time_limit_seconds=time_limit,
+                seating_layout=seating_layout,
             )
         elif method == "ga":
             result = core_seat_ga.solve_ga(
@@ -553,6 +561,7 @@ def execute_job_payload(
                 time_limit_seconds=time_limit,
                 seed=seed,
                 progress_callback=_ga_cb,
+                seating_layout=seating_layout,
             )
         else:
             raise ValueError(f"Unknown seating solver method: {method!r}")
@@ -804,6 +813,7 @@ def submit_seating_job(
     seed: int = 42,
     services: Optional[dict[str, Any]] = None,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> str:
     """Create and enqueue a Seating Arrangement Generate job; returns ``run_id``."""
     svc = services or ensure_local_services()
@@ -812,6 +822,7 @@ def submit_seating_job(
     queue: JobQueue = svc["queue"]
     logger: JobLogger = svc["logger"]
 
+    layout = str(seating_layout or "row_alternating")
     effective_time_limit = clamp_time_limit(time_limit_seconds, cfg)
     run_id = _new_run_id(TOOL_SEATING, cfg.timezone)
     resolved_method = (
@@ -822,6 +833,7 @@ def submit_seating_job(
             max_courses_per_room=max_courses_per_room,
             col_gap=col_gap,
             time_limit_seconds=effective_time_limit,
+            seating_layout=layout,
         )[0]
         if method == "auto"
         else method
@@ -830,6 +842,7 @@ def submit_seating_job(
         "gap": int(gap),
         "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
+        "seating_layout": layout,
         "time_limit_seconds": effective_time_limit,
     }
     payload = {
@@ -840,6 +853,7 @@ def submit_seating_job(
         "gap": int(gap),
         "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
+        "seating_layout": layout,
         "settings": job_settings,
         "inputs": serialize_inputs(inputs),
         "timetable": serialize_timetable(timetable),
@@ -969,9 +983,17 @@ def get_system_status(services: Optional[dict[str, Any]] = None) -> dict[str, An
     workers = svc.get("workers")
     if workers:
         health = aggregate_worker_health(list(workers))
+    elif svc.get("worker") is not None:
+        health = svc["worker"].health()
+    elif cfg.mode == "cloud" and not cfg.worker_enabled:
+        health = {
+            "healthy": True,
+            "status": "healthy (external worker)",
+            "current_run_id": None,
+            "worker_id": "external",
+        }
     else:
-        worker = svc.get("worker")
-        health = worker.health() if worker is not None else get_worker_health()
+        health = get_worker_health()
     return {
         "mode": cfg.mode.upper(),
         "worker_health": health,
@@ -1058,6 +1080,7 @@ def verify_seating_assignments(
     gap: int = 1,
     max_courses_per_room: int = 2,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> list[dict[str, Any]]:
     """Verify seating assignments through the independent verifier (in-process)."""
     from core.models import seating_to_dicts, timetable_to_dicts, to_raw_inputs
@@ -1070,6 +1093,7 @@ def verify_seating_assignments(
         gap=int(gap),
         max_courses_per_room=int(max_courses_per_room),
         col_gap=int(col_gap),
+        seating_layout=str(seating_layout or "row_alternating"),
     )
 
 

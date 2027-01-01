@@ -118,11 +118,33 @@ def _parse_time_limit(
     return val, None
 
 
+VALID_SEATING_LAYOUTS = ("row_alternating", "column_alternating")
+
+
+def _validate_seating_layout(raw: Any) -> tuple[str, Optional[JSONResponse]]:
+    """Validate optional seating_layout ('row_alternating' or 'column_alternating')."""
+    if raw is None or str(raw).strip() == "":
+        return "row_alternating", None
+    val = str(raw).strip().lower()
+    if val not in VALID_SEATING_LAYOUTS:
+        return (
+            "row_alternating",
+            JSONResponse(
+                {
+                    "error": "Seating layout must be 'row_alternating' or 'column_alternating'."
+                },
+                status_code=400,
+            ),
+        )
+    return val, None
+
+
 def _validate_gaps(
     gap_raw: Any,
     col_gap_raw: Any,
     *,
     allow_zero_col_gap: bool = False,
+    seating_layout: str = "row_alternating",
 ) -> Optional[JSONResponse]:
     try:
         gap_val = int(gap_raw)
@@ -136,10 +158,11 @@ def _validate_gaps(
             {"error": "Row gap must be between 0 and 5."},
             status_code=400,
         )
-    min_col_gap = 0 if allow_zero_col_gap else 1
+    zero_allowed = bool(allow_zero_col_gap) or seating_layout == "column_alternating"
+    min_col_gap = 0 if zero_allowed else 1
     col_err_msg = (
         "Column gap must be between 0 and 5."
-        if allow_zero_col_gap
+        if zero_allowed
         else "Column gap must be at least 1 (1–5)."
     )
     try:
@@ -202,11 +225,15 @@ def _parse_web_settings(
     *,
     allow_zero_col_gap: bool = False,
 ) -> tuple[Optional[Any], Optional[JSONResponse]]:
-    default_col_gap = 0 if allow_zero_col_gap else 1
+    layout, layout_err = _validate_seating_layout(raw_settings.get("seating_layout"))
+    if layout_err is not None:
+        return None, layout_err
+    default_col_gap = 0 if (allow_zero_col_gap or layout == "column_alternating") else 1
     err = _validate_gaps(
         raw_settings.get("gap", 0),
         raw_settings.get("col_gap", default_col_gap),
         allow_zero_col_gap=allow_zero_col_gap,
+        seating_layout=layout,
     )
     if err is not None:
         return None, err
@@ -216,6 +243,7 @@ def _parse_web_settings(
     if pref_err is not None:
         return None, pref_err
     normalized = dict(raw_settings)
+    normalized["seating_layout"] = layout
     normalized.setdefault("gap", 0)
     normalized.setdefault("col_gap", default_col_gap)
     normalized["alpha"] = float(int(round(float(normalized.get("alpha", 1.0)))))
@@ -608,6 +636,7 @@ def _evaluate_seating_state(
     gap: int,
     max_courses_per_room: int,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> dict[str, Any]:
     violations = jobs.verify_seating_assignments(
         inputs,
@@ -616,6 +645,7 @@ def _evaluate_seating_state(
         gap=int(gap),
         max_courses_per_room=int(max_courses_per_room),
         col_gap=int(col_gap),
+        seating_layout=seating_layout,
     )
     verified = not violations
     sessions_count = len({(e.date, e.start) for e in timetable})
@@ -1651,7 +1681,16 @@ def create_app(
 
     async def api_se_readiness(request: Request) -> JSONResponse:
         body = await request.json()
-        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        seating_layout, layout_err = _validate_seating_layout(body.get("seating_layout"))
+        if layout_err is not None:
+            return layout_err
+        default_col_gap = 0 if seating_layout == "column_alternating" else 1
+        default_gap = 1 if seating_layout == "column_alternating" else 0
+        gap_err = _validate_gaps(
+            body.get("gap", default_gap),
+            body.get("col_gap", default_col_gap),
+            seating_layout=seating_layout,
+        )
         if gap_err is not None:
             return gap_err
         time_limit, tl_err = _parse_time_limit(
@@ -1663,8 +1702,8 @@ def create_app(
         timetable = jobs.deserialize_timetable(body["timetable"])
         campus = _deserialize_campus(body["campus"])
         people = _deserialize_people(body["people"])
-        gap = int(body.get("gap", 0))
-        col_gap = int(body.get("col_gap", 1))
+        gap = int(body.get("gap", default_gap))
+        col_gap = int(body.get("col_gap", default_col_gap))
         max_c = int(body.get("max_courses_per_room", 2))
         source = str(body.get("source", "upload"))
 
@@ -1672,7 +1711,12 @@ def create_app(
             timetable, campus, people, courses_meta=body.get("courses")
         )
         items = jobs.check_seating_readiness(
-            inputs, run_tt, gap=gap, max_courses_per_room=max_c, col_gap=col_gap
+            inputs,
+            run_tt,
+            gap=gap,
+            max_courses_per_room=max_c,
+            col_gap=col_gap,
+            seating_layout=seating_layout,
         )
         rule_breaks: list[dict[str, Any]] = []
         if source == "upload":
@@ -1685,6 +1729,7 @@ def create_app(
             max_courses_per_room=max_c,
             col_gap=col_gap,
             time_limit_seconds=time_limit,
+            seating_layout=seating_layout,
         )
         return JSONResponse(
             {
@@ -1693,6 +1738,7 @@ def create_app(
                 "items": items,
                 "rule_breaks": rule_breaks,
                 "blocked": bool(rule_breaks),
+                "seating_layout": seating_layout,
                 "recommendation": {
                     "method": rec_code,
                     "method_name": jobs.human_method_name(rec_code),
@@ -1703,7 +1749,16 @@ def create_app(
 
     async def api_se_submit(request: Request) -> JSONResponse:
         body = await request.json()
-        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        seating_layout, layout_err = _validate_seating_layout(body.get("seating_layout"))
+        if layout_err is not None:
+            return layout_err
+        default_col_gap = 0 if seating_layout == "column_alternating" else 1
+        default_gap = 1 if seating_layout == "column_alternating" else 0
+        gap_err = _validate_gaps(
+            body.get("gap", default_gap),
+            body.get("col_gap", default_col_gap),
+            seating_layout=seating_layout,
+        )
         if gap_err is not None:
             return gap_err
         time_limit, tl_err = _parse_time_limit(
@@ -1715,8 +1770,8 @@ def create_app(
         inputs = jobs.deserialize_inputs(body["inputs"])
         run_timetable = jobs.deserialize_timetable(body["run_timetable"])
         method = str(body.get("method", "auto"))
-        gap = int(body.get("gap", 0))
-        col_gap = int(body.get("col_gap", 1))
+        gap = int(body.get("gap", default_gap))
+        col_gap = int(body.get("col_gap", default_col_gap))
         max_c = int(body.get("max_courses_per_room", 2))
         seed = int(body.get("seed", 42))
 
@@ -1727,6 +1782,7 @@ def create_app(
             gap=gap,
             max_courses_per_room=max_c,
             col_gap=col_gap,
+            seating_layout=seating_layout,
             time_limit_seconds=time_limit,
             seed=seed,
             services=svc,
@@ -1741,6 +1797,15 @@ def create_app(
         if load_err is not None:
             return load_err
 
+        raw_layout = (
+            body["seating_layout"]
+            if body.get("seating_layout") is not None
+            else (stored_payload.get("seating_layout", "row_alternating") if stored_payload else "row_alternating")
+        )
+        seating_layout, layout_err = _validate_seating_layout(raw_layout)
+        if layout_err is not None:
+            return layout_err
+
         raw_gap = (
             body["gap"]
             if body.get("gap") is not None
@@ -1749,9 +1814,18 @@ def create_app(
         raw_col_gap = (
             body["col_gap"]
             if body.get("col_gap") is not None
-            else (stored_payload.get("col_gap", 0) if stored_payload else 1)
+            else (
+                stored_payload.get("col_gap", 0)
+                if stored_payload
+                else (0 if seating_layout == "column_alternating" else 1)
+            )
         )
-        gap_err = _validate_gaps(raw_gap, raw_col_gap, allow_zero_col_gap=bool(run_id))
+        gap_err = _validate_gaps(
+            raw_gap,
+            raw_col_gap,
+            allow_zero_col_gap=bool(run_id),
+            seating_layout=seating_layout,
+        )
         if gap_err is not None:
             return gap_err
 
@@ -1792,7 +1866,13 @@ def create_app(
         )
         return JSONResponse(
             _evaluate_seating_state(
-                inputs, run_timetable, assignments, gap, max_c, col_gap=col_gap
+                inputs,
+                run_timetable,
+                assignments,
+                gap,
+                max_c,
+                col_gap=col_gap,
+                seating_layout=seating_layout,
             )
         )
 
@@ -1804,6 +1884,15 @@ def create_app(
         if load_err is not None:
             return load_err
 
+        raw_layout = (
+            body["seating_layout"]
+            if body.get("seating_layout") is not None
+            else (stored_payload.get("seating_layout", "row_alternating") if stored_payload else "row_alternating")
+        )
+        seating_layout, layout_err = _validate_seating_layout(raw_layout)
+        if layout_err is not None:
+            return layout_err
+
         raw_gap = (
             body["gap"]
             if body.get("gap") is not None
@@ -1812,9 +1901,18 @@ def create_app(
         raw_col_gap = (
             body["col_gap"]
             if body.get("col_gap") is not None
-            else (stored_payload.get("col_gap", 0) if stored_payload else 1)
+            else (
+                stored_payload.get("col_gap", 0)
+                if stored_payload
+                else (0 if seating_layout == "column_alternating" else 1)
+            )
         )
-        gap_err = _validate_gaps(raw_gap, raw_col_gap, allow_zero_col_gap=bool(run_id))
+        gap_err = _validate_gaps(
+            raw_gap,
+            raw_col_gap,
+            allow_zero_col_gap=bool(run_id),
+            seating_layout=seating_layout,
+        )
         if gap_err is not None:
             return gap_err
 
@@ -1871,6 +1969,7 @@ def create_app(
             gap=gap,
             max_courses_per_room=max_c,
             col_gap=col_gap,
+            seating_layout=seating_layout,
         )
         if violations:
             return JSONResponse(
@@ -1957,8 +2056,15 @@ def create_app(
                 gap = int(payload.get("gap", 1))
                 col_gap = int(payload.get("col_gap", 0))
                 max_c = int(payload.get("max_courses_per_room", 2))
+                seating_layout = str(payload.get("seating_layout") or "row_alternating")
                 out["evaluated"] = _evaluate_seating_state(
-                    inputs, run_tt, seats, gap, max_c, col_gap=col_gap
+                    inputs,
+                    run_tt,
+                    seats,
+                    gap,
+                    max_c,
+                    col_gap=col_gap,
+                    seating_layout=seating_layout,
                 )
         return JSONResponse(out)
 

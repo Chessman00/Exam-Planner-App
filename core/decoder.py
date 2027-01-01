@@ -19,11 +19,14 @@ from typing import Any
 from core.models import ExamInputs, SeatAssignment, TimetableEntry
 from core.sessions import (
     blocked_set_for_room,
+    column_pattern_positions,
     group_overlapping_sessions,
     is_accessible_room,
     pattern_positions,
     room_order_key,
     usable_columns_in_row,
+    usable_rows_in_column,
+    usable_seats_in_column,
     usable_seats_in_row,
 )
 
@@ -34,15 +37,29 @@ def candidate_positions_for_k(
     gap: int,
     k: int,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> list[list[int]]:
-    """Return all distinct valid occupied-row patterns (>= k rows), front-first.
+    """Return all distinct valid occupied-line patterns (>= k lines), front/left-first.
 
-    When `gap == 0`, returns only the earliest valid pattern (starting at Row 1,
-    or the first usable row if Row 1 is fully blocked) so seating always begins
-    at the front of the room.
+    For `row_alternating`, lines are rows (breaks after first pattern when `gap == 0`).
+    For `column_alternating`, lines are columns (breaks after first pattern when `col_gap == 0`).
     """
     candidates: list[list[int]] = []
     seen: set[tuple[int, ...]] = set()
+    if seating_layout == "column_alternating":
+        for start_col in range(1, room.columns + 1):
+            positions = column_pattern_positions(
+                room, blocked, start_col, col_gap=col_gap, gap=gap
+            )
+            if len(positions) < k:
+                continue
+            key = tuple(positions)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(positions)
+                if int(col_gap) == 0:
+                    break
+        return candidates
     for start_row in range(1, room.rows + 1):
         positions = pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
         if len(positions) < k:
@@ -62,10 +79,25 @@ def best_positions_for_k(
     gap: int,
     k: int,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> list[int]:
-    """Return the occupied row list (>= k rows) giving the most usable seats."""
+    """Return the occupied line list (>= k lines) giving the most usable seats."""
     best_pos: list[int] = []
     best_seats = -1
+    if seating_layout == "column_alternating":
+        for start_col in range(1, room.columns + 1):
+            positions = column_pattern_positions(
+                room, blocked, start_col, col_gap=col_gap, gap=gap
+            )
+            if len(positions) < k:
+                continue
+            seats = sum(
+                usable_seats_in_column(room, blocked, c, gap=gap) for c in positions
+            )
+            if seats > best_seats:
+                best_seats = seats
+                best_pos = positions
+        return best_pos
     for start_row in range(1, room.rows + 1):
         positions = pattern_positions(room, blocked, start_row, gap, col_gap=col_gap)
         if len(positions) < k:
@@ -84,21 +116,32 @@ def describe_room(
     gap: int,
     max_courses_per_room: int,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> dict[str, Any]:
-    """Precompute geometry, accessibility, and row patterns for one room."""
+    """Precompute geometry, accessibility, and row/column patterns for one room."""
     blocked = blocked_set_for_room(room, inputs.blocked)
-    row_seats = {
-        row: usable_seats_in_row(room, blocked, row, col_gap=col_gap)
-        for row in range(1, room.rows + 1)
-    }
+    if seating_layout == "column_alternating":
+        row_seats = {
+            col: usable_seats_in_column(room, blocked, col, gap=gap)
+            for col in range(1, room.columns + 1)
+        }
+    else:
+        row_seats = {
+            row: usable_seats_in_row(room, blocked, row, col_gap=col_gap)
+            for row in range(1, room.rows + 1)
+        }
     best_positions: dict[int, list[int]] = {}
     best_seats_by_k: dict[int, int] = {}
     candidate_positions: dict[int, list[list[int]]] = {}
     for k in range(1, max_courses_per_room + 1):
-        candidates = candidate_positions_for_k(room, blocked, gap, k, col_gap=col_gap)
+        candidates = candidate_positions_for_k(
+            room, blocked, gap, k, col_gap=col_gap, seating_layout=seating_layout
+        )
         if candidates:
             candidate_positions[k] = candidates
-        positions = best_positions_for_k(room, blocked, gap, k, col_gap=col_gap)
+        positions = best_positions_for_k(
+            room, blocked, gap, k, col_gap=col_gap, seating_layout=seating_layout
+        )
         if positions:
             best_positions[k] = positions
             best_seats_by_k[k] = sum(row_seats[r] for r in positions)
@@ -113,6 +156,7 @@ def describe_room(
         "best_seats_by_k": best_seats_by_k,
         "best_seats": best_overall,
         "candidate_positions": candidate_positions,
+        "seating_layout": str(seating_layout),
     }
 
 
@@ -121,11 +165,20 @@ def build_seating_context(
     gap: int = 1,
     max_courses_per_room: int = 2,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> dict[str, Any]:
     """Precompute room descriptors and S5-sorted student lists once per solver run."""
     ordered_rooms = sorted(inputs.rooms, key=room_order_key)
     rooms = [
-        describe_room(i, room, inputs, gap, max_courses_per_room, col_gap=col_gap)
+        describe_room(
+            i,
+            room,
+            inputs,
+            gap,
+            max_courses_per_room,
+            col_gap=col_gap,
+            seating_layout=seating_layout,
+        )
         for i, room in enumerate(ordered_rooms)
     ]
     students_by_roll = {s.roll_no: s for s in inputs.students}
@@ -152,6 +205,7 @@ def build_seating_context(
         "gap": int(gap),
         "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
+        "seating_layout": str(seating_layout),
         "rooms": rooms,
         "students_by_roll": students_by_roll,
         "flagged_of": flagged_of,
@@ -416,15 +470,22 @@ def materialise_session(
         for row, course, count in alloc["rows"]:
             rows_by_course.setdefault(course, []).append((row, count))
 
-        for course, row_specs in rows_by_course.items():
+        for course, line_specs in rows_by_course.items():
             block_students = list(room_course_students.get((r_idx, course), []))
             block_students.sort(key=lambda s: (s.name.casefold(), s.roll_no))
             coords: list[tuple[int, int]] = []
-            col_gap = int(ctx.get("col_gap", 0))
-            for row, count in sorted(row_specs):
-                cols = usable_columns_in_row(room, blocked, row, col_gap=col_gap)
-                for col in cols[:count]:
-                    coords.append((row, col))
+            if ctx.get("seating_layout", "row_alternating") == "column_alternating":
+                row_gap = int(ctx.get("gap", 0))
+                for col, count in sorted(line_specs):
+                    rows_here = usable_rows_in_column(room, blocked, col, gap=row_gap)
+                    for row in rows_here[:count]:
+                        coords.append((row, col))
+            else:
+                col_gap = int(ctx.get("col_gap", 0))
+                for row, count in sorted(line_specs):
+                    cols = usable_columns_in_row(room, blocked, row, col_gap=col_gap)
+                    for col in cols[:count]:
+                        coords.append((row, col))
             for student, (row, col) in zip(block_students, coords):
                 seats.append(
                     SeatAssignment(

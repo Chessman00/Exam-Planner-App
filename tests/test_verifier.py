@@ -431,3 +431,75 @@ def test_core_modules_do_not_import_streamlit():
 
 def test_ui_helpers_module_no_longer_exists():
     assert not (VERIFIER_PATH.parent / "ui_helpers.py").exists()
+
+
+# ---------------------------------------------------------------------------
+# Column-alternating seating verification
+# ---------------------------------------------------------------------------
+
+def _two_course_col_raw():
+    raw = {
+        "buildings": [{"building_id": "B1", "name": "Main", "floors": 1, "medical_assistance": True, "ramp": True}],
+        "rooms": [{"building_id": "B1", "room_id": "R101", "floor": 0, "rows": 4, "columns": 4}],
+        "blocked": [],
+        "courses": [{"course_code": "C1", "duration_minutes": 60}, {"course_code": "C2", "duration_minutes": 60}],
+        "students": [
+            {"roll_no": "A1", "name": "Alice", "requires_accessible_ground_floor": False},
+            {"roll_no": "A2", "name": "Bob", "requires_accessible_ground_floor": False},
+            {"roll_no": "B1", "name": "Cara", "requires_accessible_ground_floor": False},
+            {"roll_no": "B2", "name": "Dan", "requires_accessible_ground_floor": False},
+        ],
+        "attendance": {"C1": ["A1", "A2"], "C2": ["B1", "B2"]},
+        "settings": None,
+    }
+    tt = [
+        {"course_code": "C1", "date": "2027-01-11", "start": "09:00", "end": "10:00"},
+        {"course_code": "C2", "date": "2027-01-11", "start": "09:00", "end": "10:00"},
+    ]
+    valid = [
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C1", "building_id": "B1", "room_id": "R101", "row": 1, "column": 1, "roll_no": "A1", "name": "Alice"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C1", "building_id": "B1", "room_id": "R101", "row": 3, "column": 1, "roll_no": "A2", "name": "Bob"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C2", "building_id": "B1", "room_id": "R101", "row": 1, "column": 2, "roll_no": "B1", "name": "Cara"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C2", "building_id": "B1", "room_id": "R101", "row": 3, "column": 2, "roll_no": "B2", "name": "Dan"},
+    ]
+    return raw, tt, valid
+
+
+def test_column_alternating_verifier_accepts_valid():
+    raw, tt, valid = _two_course_col_raw()
+    assert verify_seating(raw, tt, valid, gap=1, col_gap=0, seating_layout="column_alternating") == []
+
+
+def test_column_alternating_verifier_rejects_mixed_column():
+    raw, tt, seats = _two_course_col_raw()
+    seats[1]["column"] = 2
+    seats[2]["column"] = 1
+    assert "S3" in rules_of(verify_seating(raw, tt, seats, gap=1, col_gap=0, seating_layout="column_alternating"))
+
+
+def test_column_alternating_verifier_rejects_adjacent_same_course_columns():
+    raw, tt, _ = _two_course_col_raw()
+    seats = [
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C1", "building_id": "B1", "room_id": "R101", "row": 1, "column": 1, "roll_no": "A1", "name": "Alice"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C1", "building_id": "B1", "room_id": "R101", "row": 1, "column": 2, "roll_no": "A2", "name": "Bob"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C2", "building_id": "B1", "room_id": "R101", "row": 1, "column": 3, "roll_no": "B1", "name": "Cara"},
+        {"date": "2027-01-11", "start": "09:00", "course_code": "C2", "building_id": "B1", "room_id": "R101", "row": 1, "column": 4, "roll_no": "B2", "name": "Dan"},
+    ]
+    assert "S3" in rules_of(verify_seating(raw, tt, seats, gap=0, col_gap=0, seating_layout="column_alternating"))
+
+
+def test_column_alternating_verifier_rejects_bad_row_gap_and_col_gap():
+    raw, tt, seats = _two_course_col_raw()
+    # Adjacent rows (1 and 2) fail when gap=1
+    seats[1]["row"] = 2
+    assert "S4" in rules_of(verify_seating(raw, tt, seats, gap=1, col_gap=0, seating_layout="column_alternating"))
+
+    # Adjacent columns (1 and 2) fail when col_gap=1
+    raw2, tt2, seats2 = _two_course_col_raw()
+    assert "S4" in rules_of(verify_seating(raw2, tt2, seats2, gap=1, col_gap=1, seating_layout="column_alternating"))
+
+
+def test_column_alternating_verifier_rejects_wrong_name_order():
+    raw, tt, seats = _two_course_col_raw()
+    seats[0]["row"], seats[1]["row"] = seats[1]["row"], seats[0]["row"]
+    assert "S5" in rules_of(verify_seating(raw, tt, seats, gap=1, col_gap=0, seating_layout="column_alternating"))

@@ -265,6 +265,7 @@ def _solve_with_mode(
     time_limit_seconds: float,
     mode: str,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> SolverResult:
     """Solve all sessions in one run using either 'plain' or 'mrv_fc'."""
     started = clock.perf_counter()
@@ -284,7 +285,11 @@ def _solve_with_mode(
         )
 
     ctx = build_seating_context(
-        inputs, gap=gap, max_courses_per_room=max_courses_per_room, col_gap=col_gap
+        inputs,
+        gap=gap,
+        max_courses_per_room=max_courses_per_room,
+        col_gap=col_gap,
+        seating_layout=seating_layout,
     )
     sessions = group_sessions(timetable, ctx)
     all_seats = []
@@ -369,6 +374,7 @@ def _solve_with_mode(
         gap=gap,
         max_courses_per_room=max_courses_per_room,
         col_gap=col_gap,
+        seating_layout=seating_layout,
     )
     duration = clock.perf_counter() - started
     stats = {
@@ -389,6 +395,7 @@ def solve_plain(
     max_courses_per_room: int = 2,
     time_limit_seconds: float = 60,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> SolverResult:
     """Plain backtracking seating solver (variables = (session, room) in room order)."""
     return _solve_with_mode(
@@ -399,6 +406,7 @@ def solve_plain(
         time_limit_seconds,
         "plain",
         col_gap=col_gap,
+        seating_layout=seating_layout,
     )
 
 
@@ -409,6 +417,7 @@ def solve_mrv_fc(
     max_courses_per_room: int = 2,
     time_limit_seconds: float = 60,
     col_gap: int = 0,
+    seating_layout: str = "row_alternating",
 ) -> SolverResult:
     """MRV + forward checking seating solver (S1-S7)."""
     return _solve_with_mode(
@@ -419,4 +428,5 @@ def solve_mrv_fc(
         time_limit_seconds,
         "mrv_fc",
         col_gap=col_gap,
+        seating_layout=seating_layout,
     )

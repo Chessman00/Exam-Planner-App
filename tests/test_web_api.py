@@ -1463,3 +1463,99 @@ def test_create_app_cloud_mode_wires_postgres_session_store_and_layer_boundary(
     assert result == []
     assert called == [10.0]
     monkeypatch.setattr(web_api, "_SAMPLE_TIMETABLE_CACHE", None)
+
+
+def test_column_alternating_end_to_end_and_validation(live_server):
+    base_url, _cfg = live_server
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs = sample["inputs"]
+    campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
+    people = {"students": inputs["students"], "attendance": inputs["attendance"]}
+
+    # Invalid seating_layout is rejected with 400
+    bad_st, bad_body = _http_json(
+        f"{base_url}/api/seating/readiness",
+        method="POST",
+        payload={
+            "timetable": sample["sample_timetable"],
+            "campus": campus,
+            "people": people,
+            "gap": 1,
+            "col_gap": 0,
+            "seating_layout": "diagonal",
+            "source": "handoff",
+        },
+    )
+    assert bad_st == 400
+    assert "seating layout" in bad_body.get("error", "").lower()
+
+    # column_alternating allows col_gap=0 with gap=1 through readiness -> submit -> restore -> evaluate -> export
+    st_r, se_ready = _http_json(
+        f"{base_url}/api/seating/readiness",
+        method="POST",
+        payload={
+            "timetable": sample["sample_timetable"],
+            "campus": campus,
+            "people": people,
+            "gap": 1,
+            "col_gap": 0,
+            "max_courses_per_room": 2,
+            "seating_layout": "column_alternating",
+            "source": "handoff",
+        },
+    )
+    assert st_r == 200
+    assert se_ready["seating_layout"] == "column_alternating"
+
+    st_sub, se_sub = _http_json(
+        f"{base_url}/api/seating/submit",
+        method="POST",
+        payload={
+            "inputs": se_ready["inputs"],
+            "run_timetable": se_ready["run_timetable"],
+            "method": "mrv_fc",
+            "gap": 1,
+            "col_gap": 0,
+            "max_courses_per_room": 2,
+            "seating_layout": "column_alternating",
+            "time_limit_seconds": 15,
+            "seed": 42,
+        },
+    )
+    assert st_sub == 200
+    se_run_id = se_sub["run_id"]
+    se_job = _wait_job(base_url, se_run_id)
+    assert se_job["outcome"] == "success"
+
+    st_res, restored = _http_json(f"{base_url}/api/runs/{se_run_id}/restore")
+    assert st_res == 200
+    assert restored["payload"]["seating_layout"] == "column_alternating"
+    assert restored["payload"]["col_gap"] == 0
+    assert restored["evaluated"]["verified"] is True
+
+    # Every column in every (session, room) holds exactly 1 course
+    by_col: dict[tuple[str, str, str, str, int], set[str]] = {}
+    for a in restored["evaluated"]["assignments"]:
+        key = (a["date"], a["start"], a["building_id"], a["room_id"], a["column"])
+        by_col.setdefault(key, set()).add(a["course_code"])
+    assert all(len(cs) == 1 for cs in by_col.values())
+
+    # Evaluate and export via run_id (xlsx + pdf) both succeed
+    st_ev, ev = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": se_run_id},
+    )
+    assert st_ev == 200
+    assert ev["verified"] is True
+
+    for fmt, magic in (("xlsx", b"PK"), ("pdf", b"%PDF")):
+        exp_st, _hdrs, blob = _http_req(
+            f"{base_url}/api/seating/export/{fmt}",
+            method="POST",
+            body=json.dumps({"run_id": se_run_id}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert exp_st == 200
+        assert blob.startswith(magic)

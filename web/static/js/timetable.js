@@ -45,6 +45,7 @@ const METHODS = [
 
 function currentSettingsPayload() {
   const tt = store.tt;
+  const layout = tt.seatingLayout || 'row_alternating';
   return {
     dates: tt.dates,
     day_start: tt.dayStart,
@@ -53,8 +54,9 @@ function currentSettingsPayload() {
     alpha: Number(tt.alpha),
     beta: Number(tt.beta),
     gap: Number(tt.gap),
-    col_gap: Math.max(1, Number(tt.colGap)),
+    col_gap: layout === 'column_alternating' ? Number(tt.colGap) : Math.max(1, Number(tt.colGap)),
     max_courses_per_room: Number(tt.maxCoursesPerRoom),
+    seating_layout: layout,
   };
 }
 
@@ -126,8 +128,13 @@ export async function restoreTimetableRun(runId, preloaded = null) {
     tt.waitMinutes = Number(payload.settings.wait_minutes);
     tt.alpha = Math.min(5, Math.max(0, Math.round(Number(payload.settings.alpha ?? 1))));
     tt.beta = Math.min(3, Math.max(0, Math.round(Number(payload.settings.beta ?? 1) * 2) / 2));
+    const layout = payload.settings.seating_layout || 'row_alternating';
+    tt.seatingLayout = layout;
     tt.gap = Number(payload.settings.gap ?? 0);
-    tt.colGap = Math.max(1, Number(payload.settings.col_gap ?? 1));
+    tt.colGap =
+      layout === 'column_alternating'
+        ? Number(payload.settings.col_gap ?? 0)
+        : Math.max(1, Number(payload.settings.col_gap ?? 1));
     tt.maxCoursesPerRoom = Number(payload.settings.max_courses_per_room ?? 2);
     tt.timeLimit = Number(payload.time_limit_seconds ?? 60);
     tt.seed = Number(payload.seed ?? 42);
@@ -481,18 +488,41 @@ function renderStep5Readiness() {
   const guide = store.bootstrap.guide;
   const help = guide.help;
 
+  const layout = tt.seatingLayout || 'row_alternating';
+  const isCol = layout === 'column_alternating';
+  const colMin = isCol ? 0 : 1;
+  const colHint = isCol
+    ? 'Empty columns between occupied columns (0–5)'
+    : 'Minimum 1 empty column between students (1–5)';
+  const rowHint = isCol
+    ? 'Minimum empty rows between students in the same column (0–5)'
+    : 'Empty rows between occupied rows (0–5)';
+
   return `
     <form class="card" id="tt-form-readiness">
+      <div class="field" style="margin-bottom:16px;">
+        <span class="field-label">How should courses be arranged in a room?</span>
+        <div class="radio-group">
+          <label class="radio-card">
+            <input type="radio" name="tt-seating-layout" value="row_alternating" ${!isCol ? 'checked' : ''}>
+            <span><strong>Alternate by rows</strong><br><small class="field-hint">Each row has one course (Row 1: Course A, Row 2: Course B, Row 3: Course A). Best with an empty column between students.</small></span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="tt-seating-layout" value="column_alternating" ${isCol ? 'checked' : ''}>
+            <span><strong>Alternate by columns</strong><br><small class="field-hint">Each column has one course (Col 1: Course A, Col 2: Course B, Col 3: Course A). Best with an empty row between students.</small></span>
+          </label>
+        </div>
+      </div>
       <div class="form-grid-3">
         <div class="field">
           <label class="field-label" for="tt-gap">Empty-row gap</label>
           ${renderNumberStepper({ id: 'tt-gap', value: tt.gap, min: 0, max: 5, step: 1 })}
-          <span class="field-hint">Empty rows between occupied rows (0–5)</span>
+          <span class="field-hint" id="tt-gap-hint">${esc(rowHint)}</span>
         </div>
         <div class="field">
           <label class="field-label" for="tt-col-gap">Empty-column gap</label>
-          ${renderNumberStepper({ id: 'tt-col-gap', value: tt.colGap, min: 1, max: 5, step: 1, required: true })}
-          <span class="field-hint">Minimum 1 empty column between students (1–5)</span>
+          ${renderNumberStepper({ id: 'tt-col-gap', value: tt.colGap, min: colMin, max: 5, step: 1, required: true })}
+          <span class="field-hint" id="tt-col-gap-hint">${esc(colHint)}</span>
         </div>
         <div class="field">
           <label class="field-label" for="tt-max-courses">Max courses per room</label>
@@ -1331,22 +1361,69 @@ function attachStepHandlers(container) {
   // Step 5
   const formReady = document.getElementById('tt-form-readiness');
   if (formReady) {
+    formReady.querySelectorAll('input[name="tt-seating-layout"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        const nextLayout = r.value;
+        const isCol = nextLayout === 'column_alternating';
+        const gapEl = document.getElementById('tt-gap');
+        const colEl = document.getElementById('tt-col-gap');
+        const gapHint = document.getElementById('tt-gap-hint');
+        const colHint = document.getElementById('tt-col-gap-hint');
+        if (colEl) colEl.min = isCol ? '0' : '1';
+        if (isCol) {
+          if (Number(gapEl.value) === 0 && Number(colEl.value) === 1) {
+            gapEl.value = '1';
+            colEl.value = '0';
+          }
+        } else {
+          if (Number(gapEl.value) === 1 && Number(colEl.value) === 0) {
+            gapEl.value = '0';
+            colEl.value = '1';
+          } else if (Number(colEl.value) < 1) {
+            colEl.value = '1';
+          }
+        }
+        if (gapHint) {
+          gapHint.textContent = isCol
+            ? 'Minimum empty rows between students in the same column (0–5)'
+            : 'Empty rows between occupied rows (0–5)';
+        }
+        if (colHint) {
+          colHint.textContent = isCol
+            ? 'Empty columns between occupied columns (0–5)'
+            : 'Minimum 1 empty column between students (1–5)';
+        }
+      });
+    });
+
     formReady.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const layoutEl = formReady.querySelector('input[name="tt-seating-layout"]:checked');
+      const seatingLayout = layoutEl ? layoutEl.value : 'row_alternating';
+      const isCol = seatingLayout === 'column_alternating';
       const gap = Number(document.getElementById('tt-gap').value);
       const colGap = Number(document.getElementById('tt-col-gap').value);
       const maxC = Number(document.getElementById('tt-max-courses').value);
-      if (!Number.isFinite(colGap) || colGap < 1 || colGap > 5) {
-        showToast('Column gap must be at least 1 (1–5).', 'error');
+      if (!Number.isFinite(colGap) || colGap < (isCol ? 0 : 1) || colGap > 5) {
+        showToast(
+          isCol ? 'Column gap must be between 0 and 5.' : 'Column gap must be at least 1 (1–5).',
+          'error'
+        );
         return;
       }
       if (!Number.isFinite(gap) || gap < 0 || gap > 5) {
         showToast('Empty-row gap must be between 0 and 5.', 'error');
         return;
       }
-      if (gap !== tt.gap || colGap !== tt.colGap || maxC !== tt.maxCoursesPerRoom) {
+      if (
+        seatingLayout !== (tt.seatingLayout || 'row_alternating') ||
+        gap !== tt.gap ||
+        colGap !== tt.colGap ||
+        maxC !== tt.maxCoursesPerRoom
+      ) {
         resetTimetableResults();
       }
+      tt.seatingLayout = seatingLayout;
       tt.gap = gap;
       tt.colGap = colGap;
       tt.maxCoursesPerRoom = maxC;
