@@ -9,10 +9,11 @@ lists, and arbitrary exception messages are never written to the log file.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TextIO
 
 ALLOWED_EVENTS = frozenset(
     {"submitted", "claimed", "started", "finished", "failed", "retried"}
@@ -54,12 +55,19 @@ def _safe_scalar(value: Any) -> Any:
 
 
 class JobLogger:
-    """Thread-safe JSON-lines logger for ``<LOG_DIR>/jobs.log``."""
+    """Thread-safe JSON-lines logger for ``<LOG_DIR>/jobs.log`` (and optional stdout)."""
 
-    def __init__(self, log_dir: Path) -> None:
+    def __init__(
+        self,
+        log_dir: Path,
+        log_to_stdout: bool = False,
+        stream: Optional[TextIO] = None,
+    ) -> None:
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.log_dir / "jobs.log"
+        self.log_to_stdout = bool(log_to_stdout)
+        self._stream = stream
         self._lock = threading.Lock()
 
     def log_event(
@@ -95,4 +103,8 @@ class JobLogger:
             with self.log_path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
                 handle.flush()
+            if self.log_to_stdout:
+                out = self._stream if self._stream is not None else sys.stdout
+                out.write(line)
+                out.flush()
         return record

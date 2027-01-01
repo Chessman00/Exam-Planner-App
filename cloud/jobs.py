@@ -9,6 +9,7 @@ This module adds NO algorithm logic. It provides:
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import uuid
@@ -20,8 +21,11 @@ from zoneinfo import ZoneInfo
 from cloud.config import AppConfig, load_config
 from cloud.database import LocalDatabase
 from cloud.interfaces import (
+    Database,
+    JobQueue,
     OUTCOME_FAILED,
     OUTCOME_SUCCESS,
+    Storage,
     TOOL_SEATING,
     TOOL_TIMETABLE,
     map_solver_outcome,
@@ -30,7 +34,13 @@ from cloud.interfaces import (
 from cloud.logging_setup import JobLogger
 from cloud.queue import LocalJobQueue
 from cloud.storage import LocalStorage
-from cloud.worker import LocalWorker, get_worker_health, start_worker_once
+from cloud.worker import (
+    LocalWorker,
+    aggregate_worker_health,
+    get_global_workers,
+    get_worker_health,
+    start_worker_once,
+)
 from core import clash as core_clash
 from core import clean_input as core_clean
 from core import excel_export as core_excel
@@ -429,18 +439,59 @@ def get_run_job_payload(
 # ---------------------------------------------------------------------------
 
 
+def clamp_time_limit(requested: float, cfg: AppConfig) -> float:
+    """Validate that ``requested`` is finite and > 0, and cap at ``cfg.job_timeout_seconds``."""
+    if isinstance(requested, bool):
+        raise ValueError(
+            f"time_limit_seconds must be a finite positive number, got {requested!r}"
+        )
+    try:
+        value = float(requested)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"time_limit_seconds must be a finite positive number, got {requested!r}"
+        ) from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"time_limit_seconds must be a finite positive number, got {requested!r}"
+        )
+    return min(value, float(cfg.job_timeout_seconds))
+
+
+def solve_sample_timetable(
+    inputs: ExamInputs,
+    settings: TimetableSettings,
+    time_limit_seconds: float = 10.0,
+) -> list[TimetableEntry]:
+    """Solve the built-in sample timetable in-process via MRV+FC for UI preview caching."""
+    result = core_tt_bt.solve_mrv_fc(
+        inputs, settings, time_limit_seconds=float(time_limit_seconds)
+    )
+    return list(result.plan) if result.plan else []
+
+
 def execute_job_payload(
     job: dict[str, Any],
-    storage: LocalStorage,
+    storage: Storage,
     progress_callback: Optional[Callable[[float, Optional[int]], None]] = None,
     timezone_name: str = "Asia/Karachi",
+    max_time_limit_seconds: Optional[float] = None,
 ) -> dict[str, Any]:
     """Run the requested core solver for ``job`` and persist verified outputs only."""
     payload = job.get("payload") or {}
     tool = str(job["tool"])
     method = str(job["method"])
     seed = int(job.get("seed", 42))
-    time_limit = float(payload.get("time_limit_seconds", 60.0))
+    raw_limit = float(payload.get("time_limit_seconds", 60.0))
+    if not math.isfinite(raw_limit) or raw_limit <= 0:
+        raise ValueError(
+            f"time_limit_seconds must be a finite positive number, got {raw_limit!r}"
+        )
+    time_limit = (
+        min(raw_limit, float(max_time_limit_seconds))
+        if max_time_limit_seconds is not None
+        else raw_limit
+    )
     run_id = str(job["run_id"])
     inputs = deserialize_inputs(payload["inputs"])
 
@@ -594,28 +645,57 @@ def ensure_local_services(
     config: Optional[AppConfig] = None,
     start_worker: bool = True,
 ) -> dict[str, Any]:
-    """Initialize process-wide local Storage, Database, Queue, Logger, and Worker."""
+    """Initialize process-wide Storage, Database, Queue, Logger, and Worker(s).
+
+    Selects local SQLite/filesystem backends for ``MODE=local`` (zero external
+    dependencies) or AWS S3/PostgreSQL/SQS backends for ``MODE=cloud``.
+    """
     global _services
     with _services_lock:
         if _services is not None and config is None:
             return _services
 
         cfg = config if config is not None else load_config()
-        storage = LocalStorage(cfg.runs_dir)
-        database = LocalDatabase(cfg.db_path)
-        queue = LocalJobQueue(database)
-        job_logger = JobLogger(cfg.log_dir)
+        if cfg.mode == "cloud":
+            from cloud.aws_database import PostgresDatabase
+            from cloud.aws_queue import SQSJobQueue
+            from cloud.aws_storage import S3Storage
+
+            storage: Storage = S3Storage(
+                bucket=cfg.cloud_storage_bucket,
+                prefix=cfg.cloud_storage_prefix,
+                region_name=cfg.aws_region,
+                endpoint_url=cfg.aws_endpoint_url or None,
+            )
+            database: Database = PostgresDatabase(db_url=cfg.cloud_db_url)
+            queue: JobQueue = SQSJobQueue(
+                database=database,
+                queue_url=cfg.cloud_queue_url,
+                region_name=cfg.aws_region,
+                endpoint_url=cfg.aws_endpoint_url or None,
+            )
+        else:
+            storage = LocalStorage(cfg.runs_dir)
+            database = LocalDatabase(cfg.db_path)
+            queue = LocalJobQueue(database)
+
+        job_logger = JobLogger(cfg.log_dir, log_to_stdout=cfg.log_to_stdout)
 
         def _executor(
             job: dict[str, Any],
-            stor: LocalStorage,
+            stor: Storage,
             cb: Callable[[float, Optional[int]], None],
         ) -> dict[str, Any]:
             return execute_job_payload(
-                job, stor, progress_callback=cb, timezone_name=cfg.timezone
+                job,
+                stor,
+                progress_callback=cb,
+                timezone_name=cfg.timezone,
+                max_time_limit_seconds=cfg.job_timeout_seconds,
             )
 
         worker: Optional[LocalWorker] = None
+        workers: list[LocalWorker] = []
         if start_worker and cfg.worker_enabled:
             worker = start_worker_once(
                 config=cfg,
@@ -625,6 +705,7 @@ def ensure_local_services(
                 job_logger=job_logger,
                 executor=_executor,
             )
+            workers = get_global_workers()
 
         _services = {
             "config": cfg,
@@ -633,8 +714,12 @@ def ensure_local_services(
             "queue": queue,
             "logger": job_logger,
             "worker": worker,
+            "workers": workers,
         }
         return _services
+
+
+ensure_services = ensure_local_services
 
 
 def reset_services_for_tests() -> None:
@@ -664,13 +749,14 @@ def submit_timetable_job(
     """Create and enqueue a Timetable Scheduler Generate job; returns ``run_id``."""
     svc = services or ensure_local_services()
     cfg: AppConfig = svc["config"]
-    db: LocalDatabase = svc["database"]
-    queue: LocalJobQueue = svc["queue"]
+    db: Database = svc["database"]
+    queue: JobQueue = svc["queue"]
     logger: JobLogger = svc["logger"]
 
+    effective_time_limit = clamp_time_limit(time_limit_seconds, cfg)
     run_id = _new_run_id(TOOL_TIMETABLE, cfg.timezone)
     resolved_method = (
-        core_clash.recommend_timetable_method(inputs, settings, time_limit_seconds)[0]
+        core_clash.recommend_timetable_method(inputs, settings, effective_time_limit)[0]
         if method == "auto"
         else method
     )
@@ -679,7 +765,7 @@ def submit_timetable_job(
         "tool": TOOL_TIMETABLE,
         "method": resolved_method,
         "seed": int(seed),
-        "time_limit_seconds": float(time_limit_seconds),
+        "time_limit_seconds": effective_time_limit,
         "settings": serialized_settings,
         "inputs": serialize_inputs(inputs),
     }
@@ -722,10 +808,11 @@ def submit_seating_job(
     """Create and enqueue a Seating Arrangement Generate job; returns ``run_id``."""
     svc = services or ensure_local_services()
     cfg: AppConfig = svc["config"]
-    db: LocalDatabase = svc["database"]
-    queue: LocalJobQueue = svc["queue"]
+    db: Database = svc["database"]
+    queue: JobQueue = svc["queue"]
     logger: JobLogger = svc["logger"]
 
+    effective_time_limit = clamp_time_limit(time_limit_seconds, cfg)
     run_id = _new_run_id(TOOL_SEATING, cfg.timezone)
     resolved_method = (
         core_clash.recommend_seating_method(
@@ -734,7 +821,7 @@ def submit_seating_job(
             gap=gap,
             max_courses_per_room=max_courses_per_room,
             col_gap=col_gap,
-            time_limit_seconds=time_limit_seconds,
+            time_limit_seconds=effective_time_limit,
         )[0]
         if method == "auto"
         else method
@@ -743,13 +830,13 @@ def submit_seating_job(
         "gap": int(gap),
         "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
-        "time_limit_seconds": float(time_limit_seconds),
+        "time_limit_seconds": effective_time_limit,
     }
     payload = {
         "tool": TOOL_SEATING,
         "method": resolved_method,
         "seed": int(seed),
-        "time_limit_seconds": float(time_limit_seconds),
+        "time_limit_seconds": effective_time_limit,
         "gap": int(gap),
         "col_gap": int(col_gap),
         "max_courses_per_room": int(max_courses_per_room),
@@ -789,16 +876,22 @@ def resubmit_job(
     """Resubmit an existing/dead-lettered job as a brand-new ``run_id``."""
     svc = services or ensure_local_services()
     cfg: AppConfig = svc["config"]
-    db: LocalDatabase = svc["database"]
-    queue: LocalJobQueue = svc["queue"]
+    db: Database = svc["database"]
+    queue: JobQueue = svc["queue"]
     logger: JobLogger = svc["logger"]
 
     old = db.get_job(source_run_id, include_payload=True)
     if old is None:
         raise KeyError(f"Job not found: {source_run_id}")
-    payload = old.get("payload")
-    if not payload:
+    raw_payload = old.get("payload")
+    if not raw_payload:
         raise ValueError(f"Job {source_run_id} has no stored payload to resubmit.")
+
+    payload = dict(raw_payload)
+    if "time_limit_seconds" in payload:
+        payload["time_limit_seconds"] = clamp_time_limit(
+            payload["time_limit_seconds"], cfg
+        )
 
     new_id = _new_run_id(str(old["tool"]), cfg.timezone)
     db.create_job(
@@ -873,8 +966,12 @@ def get_system_status(services: Optional[dict[str, Any]] = None) -> dict[str, An
     svc = services or ensure_local_services()
     cfg: AppConfig = svc["config"]
     summary = svc["database"].get_status_summary()
-    worker = svc.get("worker")
-    health = worker.health() if worker is not None else get_worker_health()
+    workers = svc.get("workers")
+    if workers:
+        health = aggregate_worker_health(list(workers))
+    else:
+        worker = svc.get("worker")
+        health = worker.health() if worker is not None else get_worker_health()
     return {
         "mode": cfg.mode.upper(),
         "worker_health": health,
