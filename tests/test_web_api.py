@@ -132,10 +132,15 @@ def _http_json(
     return status, json.loads(raw.decode("utf-8"))
 
 
-def _wait_job(base_url: str, run_id: str, timeout: float = 20.0) -> dict:
+def _wait_job(
+    base_url: str,
+    run_id: str,
+    timeout: float = 20.0,
+    session_id: str = "sess_test_123456",
+) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        status, data = _http_json(f"{base_url}/api/jobs/{run_id}")
+        status, data = _http_json(f"{base_url}/api/jobs/{run_id}", session_id=session_id)
         assert status == 200
         job = data["job"]
         if job["status"] in ("done", "failed"):
@@ -832,14 +837,81 @@ def test_timetable_clash_upload_move_and_public_demo_isolation(tmp_path, monkeyp
         )
         assert st == 200
         run_id = sub["run_id"]
-        _wait_job(base_url, run_id)
+        _wait_job(base_url, run_id, session_id="owner_session_001")
 
-        # In PUBLIC_DEMO=true, other visitors cannot restore or list owner's run
+        # In PUBLIC_DEMO=true, GET /api/jobs/{run_id} enforces session ownership
+        st_job_other, _ = _http_json(
+            f"{base_url}/api/jobs/{run_id}", session_id="stranger_session_002"
+        )
+        assert st_job_other == 404
+        st_job_owner, job_owner_body = _http_json(
+            f"{base_url}/api/jobs/{run_id}", session_id="owner_session_001"
+        )
+        assert st_job_owner == 200
+        assert job_owner_body["job"]["run_id"] == run_id
+
+        # In PUBLIC_DEMO=true, other visitors cannot restore, list, or operate via run_id on owner's run
         st_other, _ = _http_json(f"{base_url}/api/runs/{run_id}/restore", session_id="stranger_session_002")
         assert st_other == 404
         st_list, runs_other = _http_json(f"{base_url}/api/runs?scope=all", session_id="stranger_session_002")
         assert st_list == 200
         assert runs_other["runs"] == []
+        for ep, body_extra in (
+            ("/api/timetable/evaluate", {"run_id": run_id}),
+            ("/api/timetable/move", {"run_id": run_id, "course_code": inputs["courses"][0]["course_code"], "choice": "skip"}),
+            ("/api/timetable/export/xlsx", {"run_id": run_id}),
+        ):
+            st_unowned, _ = _http_json(
+                f"{base_url}{ep}",
+                method="POST",
+                payload=body_extra,
+                session_id="stranger_session_002",
+            )
+            assert st_unowned == 404, f"Expected 404 for unowned run_id on {ep}, got {st_unowned}"
+
+        # Also check seating run_id ownership in PUBLIC_DEMO=true
+        campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
+        people = {"students": inputs["students"], "attendance": inputs["attendance"]}
+        st_sr, se_ready = _http_json(
+            f"{base_url}/api/seating/readiness",
+            method="POST",
+            payload={
+                "timetable": sample["sample_timetable"],
+                "campus": campus,
+                "people": people,
+                "gap": 0,
+                "col_gap": 1,
+                "max_courses_per_room": 2,
+                "source": "handoff",
+            },
+            session_id="owner_session_001",
+        )
+        assert st_sr == 200
+        st_ss, se_sub = _http_json(
+            f"{base_url}/api/seating/submit",
+            method="POST",
+            payload={
+                "inputs": se_ready["inputs"],
+                "run_timetable": se_ready["run_timetable"],
+                "method": "mrv_fc",
+                "gap": 0,
+                "col_gap": 1,
+                "max_courses_per_room": 2,
+                "time_limit_seconds": 15,
+            },
+            session_id="owner_session_001",
+        )
+        assert st_ss == 200
+        se_run_id = se_sub["run_id"]
+        _wait_job(base_url, se_run_id, session_id="owner_session_001")
+        for ep in ("/api/seating/evaluate", "/api/seating/export/xlsx"):
+            st_unowned_se, _ = _http_json(
+                f"{base_url}{ep}",
+                method="POST",
+                payload={"run_id": se_run_id},
+                session_id="stranger_session_002",
+            )
+            assert st_unowned_se == 404, f"Expected 404 for unowned seating run_id on {ep}"
 
         # Owner can restore and move an exam (pinned=True)
         st_own, restored = _http_json(f"{base_url}/api/runs/{run_id}/restore", session_id="owner_session_001")
@@ -924,3 +996,470 @@ def test_timetable_preference_bounds_validation(live_server):
             payload={"inputs": inputs, "settings": {**settings, "alpha": ok_alpha, "beta": ok_beta}},
         )
         assert ok_st == 200, f"alpha={ok_alpha}, beta={ok_beta} should be accepted"
+
+
+def test_time_limit_validation_and_timeout_cap(live_server):
+    base_url, cfg = live_server
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs = sample["inputs"]
+    settings = sample["settings"]
+    sample_tt = sample["sample_timetable"]
+    campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
+    people = {"students": inputs["students"], "attendance": inputs["attendance"]}
+
+    bad_limits = [0, -1, -0.5, "nan", "inf", "-inf", "abc", None, True, False]
+    for bad in bad_limits:
+        for ep, payload in (
+            ("/api/timetable/readiness", {"inputs": inputs, "settings": settings, "time_limit_seconds": bad}),
+            ("/api/timetable/submit", {"inputs": inputs, "settings": settings, "method": "mrv_fc", "time_limit_seconds": bad}),
+            (
+                "/api/seating/readiness",
+                {
+                    "timetable": sample_tt,
+                    "campus": campus,
+                    "people": people,
+                    "gap": 0,
+                    "col_gap": 1,
+                    "max_courses_per_room": 2,
+                    "source": "handoff",
+                    "time_limit_seconds": bad,
+                },
+            ),
+            (
+                "/api/seating/submit",
+                {
+                    "inputs": inputs,
+                    "run_timetable": sample_tt,
+                    "method": "mrv_fc",
+                    "gap": 0,
+                    "col_gap": 1,
+                    "max_courses_per_room": 2,
+                    "time_limit_seconds": bad,
+                },
+            ),
+        ):
+            err_st, err_body = _http_json(f"{base_url}{ep}", method="POST", payload=payload)
+            assert err_st == 400, f"Expected 400 for time_limit_seconds={bad!r} on {ep}, got {err_st}"
+            assert "Time limit" in err_body.get("error", "")
+
+    # Raw JSON NaN and Infinity tokens are also rejected with 400
+    for raw_token in ("NaN", "Infinity", "-Infinity"):
+        raw_body = (
+            '{"inputs":'
+            + json.dumps(inputs)
+            + ',"settings":'
+            + json.dumps(settings)
+            + f',"method":"mrv_fc","time_limit_seconds":{raw_token}}}'
+        ).encode("utf-8")
+        st_raw, _h, resp_raw = _http_req(
+            f"{base_url}/api/timetable/submit",
+            method="POST",
+            body=raw_body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_raw == 400, f"Expected 400 for raw JSON {raw_token}"
+        assert "Time limit" in json.loads(resp_raw.decode("utf-8")).get("error", "")
+
+    # Excessive time_limit_seconds is capped to cfg.job_timeout_seconds (60.0 in live_server)
+    st_tt, tt_sub = _http_json(
+        f"{base_url}/api/timetable/submit",
+        method="POST",
+        payload={
+            "inputs": inputs,
+            "settings": settings,
+            "method": "mrv_fc",
+            "time_limit_seconds": 99999,
+            "seed": 42,
+        },
+    )
+    assert st_tt == 200
+    tt_run_id = tt_sub["run_id"]
+    _wait_job(base_url, tt_run_id)
+    st_tt_res, tt_restored = _http_json(f"{base_url}/api/runs/{tt_run_id}/restore")
+    assert st_tt_res == 200
+    assert tt_restored["payload"]["time_limit_seconds"] == float(cfg.job_timeout_seconds)
+
+    st_se_r, se_ready = _http_json(
+        f"{base_url}/api/seating/readiness",
+        method="POST",
+        payload={
+            "timetable": sample_tt,
+            "campus": campus,
+            "people": people,
+            "gap": 0,
+            "col_gap": 1,
+            "max_courses_per_room": 2,
+            "source": "handoff",
+            "time_limit_seconds": 99999,
+        },
+    )
+    assert st_se_r == 200
+    st_se, se_sub = _http_json(
+        f"{base_url}/api/seating/submit",
+        method="POST",
+        payload={
+            "inputs": se_ready["inputs"],
+            "run_timetable": se_ready["run_timetable"],
+            "method": "mrv_fc",
+            "gap": 0,
+            "col_gap": 1,
+            "max_courses_per_room": 2,
+            "time_limit_seconds": 99999,
+            "seed": 42,
+        },
+    )
+    assert st_se == 200
+    se_run_id = se_sub["run_id"]
+    _wait_job(base_url, se_run_id)
+    st_se_res, se_restored = _http_json(f"{base_url}/api/runs/{se_run_id}/restore")
+    assert st_se_res == 200
+    assert se_restored["payload"]["time_limit_seconds"] == float(cfg.job_timeout_seconds)
+
+
+def test_restored_legacy_col_gap_zero_evaluates_and_exports(live_server):
+    base_url, _cfg = live_server
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs_obj = jobs.deserialize_inputs(sample["inputs"])
+    settings_zero = jobs.deserialize_settings({**sample["settings"], "col_gap": 0})
+    sample_tt_obj = jobs.deserialize_timetable(sample["sample_timetable"])
+
+    # Submit a legacy/CLI seating run with col_gap=0 directly via jobs layer
+    se_run_id = jobs.submit_seating_job(
+        inputs=inputs_obj,
+        timetable=sample_tt_obj,
+        method="mrv_fc",
+        gap=0,
+        col_gap=0,
+        max_courses_per_room=2,
+        time_limit_seconds=15.0,
+    )
+    se_job = _wait_job(base_url, se_run_id)
+    assert se_job["outcome"] == "success"
+
+    # Restore preserves true col_gap=0 and verifies cleanly
+    st_res, restored = _http_json(f"{base_url}/api/runs/{se_run_id}/restore")
+    assert st_res == 200
+    assert restored["payload"]["col_gap"] == 0
+    assert restored["evaluated"]["verified"] is True
+
+    # Evaluate and export via run_id (both omitted col_gap and explicit col_gap=0) succeed cleanly
+    st_ev1, ev1 = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": se_run_id},
+    )
+    assert st_ev1 == 200
+    assert ev1["verified"] is True
+
+    st_ev2, ev2 = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": se_run_id, "col_gap": 0},
+    )
+    assert st_ev2 == 200
+    assert ev2["verified"] is True
+
+    exp_st, _h, blob = _http_req(
+        f"{base_url}/api/seating/export/xlsx",
+        method="POST",
+        body=json.dumps({"run_id": se_run_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert exp_st == 200
+    assert blob.startswith(b"PK")
+
+    # Legacy timetable run with col_gap=0 also restores, evaluates, and exports cleanly
+    tt_run_id = jobs.submit_timetable_job(
+        inputs=inputs_obj,
+        settings=settings_zero,
+        method="mrv_fc",
+        time_limit_seconds=15.0,
+    )
+    tt_job = _wait_job(base_url, tt_run_id)
+    assert tt_job["outcome"] == "success"
+
+    st_tt_ev, tt_ev = _http_json(
+        f"{base_url}/api/timetable/evaluate",
+        method="POST",
+        payload={"run_id": tt_run_id},
+    )
+    assert st_tt_ev == 200
+    assert tt_ev["verified"] is True
+
+    tt_exp_st, _h, tt_blob = _http_req(
+        f"{base_url}/api/timetable/export/xlsx",
+        method="POST",
+        body=json.dumps({"run_id": tt_run_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert tt_exp_st == 200
+    assert tt_blob.startswith(b"PK")
+
+
+def test_stateful_run_id_evaluate_move_and_export(live_server):
+    base_url, _cfg = live_server
+    st, sample = _http_json(f"{base_url}/api/sample")
+    assert st == 200
+    inputs = sample["inputs"]
+    settings = sample["settings"]
+
+    # 1. Timetable run_id-backed evaluate / move / export (omitting inputs/settings/timetable)
+    st_sub, tt_sub = _http_json(
+        f"{base_url}/api/timetable/submit",
+        method="POST",
+        payload={
+            "inputs": inputs,
+            "settings": settings,
+            "method": "mrv_fc",
+            "time_limit_seconds": 15,
+            "seed": 42,
+        },
+    )
+    assert st_sub == 200
+    tt_run_id = tt_sub["run_id"]
+    tt_job = _wait_job(base_url, tt_run_id)
+    assert tt_job["outcome"] == "success"
+
+    st_ev, tt_ev = _http_json(
+        f"{base_url}/api/timetable/evaluate",
+        method="POST",
+        payload={"run_id": tt_run_id},
+    )
+    assert st_ev == 200
+    assert tt_ev["verified"] is True
+    assert tt_ev["rooms_used"] >= 1
+    first_course = tt_ev["timetable"][0]["course_code"]
+
+    st_mv, tt_mv = _http_json(
+        f"{base_url}/api/timetable/move",
+        method="POST",
+        payload={"run_id": tt_run_id, "course_code": first_course, "choice": "skip"},
+    )
+    assert st_mv == 200
+    assert first_course in tt_mv["skipped"]
+
+    for fmt, magic in (("xlsx", b"PK"), ("schedule_xlsx", b"PK"), ("pdf", b"%PDF")):
+        exp_st, _h, blob = _http_req(
+            f"{base_url}/api/timetable/export/{fmt}",
+            method="POST",
+            body=json.dumps({"run_id": tt_run_id}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert exp_st == 200
+        assert blob.startswith(magic)
+
+    # 2. Seating run_id-backed evaluate / export (omitting inputs/run_timetable/assignments)
+    campus = {"buildings": inputs["buildings"], "rooms": inputs["rooms"], "blocked": inputs["blocked"]}
+    people = {"students": inputs["students"], "attendance": inputs["attendance"]}
+    st_sr, se_ready = _http_json(
+        f"{base_url}/api/seating/readiness",
+        method="POST",
+        payload={
+            "timetable": tt_ev["timetable"],
+            "campus": campus,
+            "people": people,
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
+            "max_courses_per_room": 2,
+            "source": "handoff",
+        },
+    )
+    assert st_sr == 200
+
+    st_ss, se_sub = _http_json(
+        f"{base_url}/api/seating/submit",
+        method="POST",
+        payload={
+            "inputs": se_ready["inputs"],
+            "run_timetable": se_ready["run_timetable"],
+            "method": "mrv_fc",
+            "gap": settings["gap"],
+            "col_gap": settings["col_gap"],
+            "max_courses_per_room": 2,
+            "time_limit_seconds": 15,
+        },
+    )
+    assert st_ss == 200
+    se_run_id = se_sub["run_id"]
+    se_job = _wait_job(base_url, se_run_id)
+    assert se_job["outcome"] == "success"
+
+    st_sev, se_ev = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": se_run_id},
+    )
+    assert st_sev == 200
+    assert se_ev["verified"] is True
+    assert len(se_ev["assignments"]) > 0
+
+    # Overriding assignments with a corrupted seat while still omitting inputs/run_timetable
+    bad_seats = [dict(a) for a in se_ev["assignments"]]
+    bad_seats[0]["column"] = 99
+    st_sbad, se_bad = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": se_run_id, "assignments": bad_seats},
+    )
+    assert st_sbad == 200
+    assert se_bad["verified"] is False
+    assert len(se_bad["violations"]) > 0
+
+    for fmt, magic in (("xlsx", b"PK"), ("room_schedule_xlsx", b"PK"), ("pdf", b"%PDF")):
+        exp_st, _h, blob = _http_req(
+            f"{base_url}/api/seating/export/{fmt}",
+            method="POST",
+            body=json.dumps({"run_id": se_run_id}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert exp_st == 200
+        assert blob.startswith(magic)
+
+    # Error handling: missing run_id -> 404, mismatched tool -> 400
+    st_404, _ = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": "st_does_not_exist"},
+    )
+    assert st_404 == 404
+    st_400, _ = _http_json(
+        f"{base_url}/api/seating/evaluate",
+        method="POST",
+        payload={"run_id": tt_run_id},
+    )
+    assert st_400 == 400
+
+
+def test_web_session_store_postgres_conn_factory():
+    import sqlite3
+    from web.session_store import WebSessionStore
+
+    backing = sqlite3.connect(":memory:")
+    stats = {"connects": 0, "commits": 0, "closes": 0, "queries": []}
+
+    class _FakePgCursor:
+        def __init__(self) -> None:
+            self._cur = backing.cursor()
+
+        def execute(self, sql: str, params=None) -> None:
+            stats["queries"].append(sql)
+            # Translate PostgreSQL %s placeholders to SQLite ?
+            sql_sqlite = sql.replace("%s", "?").replace("EXCLUDED.", "excluded.")
+            if params is None:
+                self._cur.execute(sql_sqlite)
+            else:
+                self._cur.execute(sql_sqlite, params)
+
+        def fetchall(self):
+            return self._cur.fetchall()
+
+        def fetchone(self):
+            return self._cur.fetchone()
+
+        def close(self) -> None:
+            self._cur.close()
+
+    class _FakePgConn:
+        def cursor(self) -> _FakePgCursor:
+            return _FakePgCursor()
+
+        def commit(self) -> None:
+            stats["commits"] += 1
+            backing.commit()
+
+        def rollback(self) -> None:
+            backing.rollback()
+
+        def close(self) -> None:
+            stats["closes"] += 1
+
+    def _factory() -> _FakePgConn:
+        stats["connects"] += 1
+        return _FakePgConn()
+
+    store = WebSessionStore(
+        db_url="postgresql://user:pass@localhost:5432/examplanner",
+        conn_factory=_factory,
+    )
+    assert store._use_postgres is True
+    assert stats["connects"] == 1
+    assert stats["commits"] == 1
+    assert stats["closes"] == 1
+
+    # Bind runs across two sessions
+    store.bind_run("tt_run_1", "session_alpha_1111")
+    store.bind_run("st_run_2", "session_alpha_1111")
+    store.bind_run("tt_run_3", "session_beta_2222")
+    # Invalid session_id is ignored
+    store.bind_run("tt_run_bad", "bad")
+
+    assert store.list_session_run_ids("session_alpha_1111") == {"tt_run_1", "st_run_2"}
+    assert store.list_session_run_ids("session_beta_2222") == {"tt_run_3"}
+    assert store.list_session_run_ids("invalid") == set()
+
+    assert store.owns_run("tt_run_1", "session_alpha_1111") is True
+    assert store.owns_run("tt_run_1", "session_beta_2222") is False
+    assert store.owns_run("tt_run_1", None) is False
+    # Unbound legacy run is accessible
+    assert store.owns_run("legacy_cli_run", "session_beta_2222") is True
+
+    # Upsert updates owner cleanly
+    store.bind_run("tt_run_1", "session_beta_2222")
+    assert store.owns_run("tt_run_1", "session_beta_2222") is True
+    assert store.owns_run("tt_run_1", "session_alpha_1111") is False
+
+    # Verify PostgreSQL %s parameter style was used on parameterized queries
+    param_queries = [q for q in stats["queries"] if "INSERT" in q or "SELECT" in q]
+    assert param_queries and all("%s" in q for q in param_queries)
+    assert stats["connects"] == stats["closes"]
+    backing.close()
+
+
+def test_create_app_cloud_mode_wires_postgres_session_store_and_layer_boundary(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+    import web.api as web_api
+
+    captured: dict = {}
+
+    class _SpySessionStore:
+        def __init__(self, db_path=None, *, db_url=None, conn_factory=None) -> None:
+            captured["db_path"] = db_path
+            captured["db_url"] = db_url
+            captured["conn_factory"] = conn_factory
+
+    monkeypatch.setattr(web_api, "WebSessionStore", _SpySessionStore)
+    fake_cfg = SimpleNamespace(
+        mode="cloud",
+        cloud_db_url="postgresql://exam:secret@rds.example.com:5432/examdb",
+        db_path=tmp_path / "unused.db",
+        max_upload_mb=10,
+        timezone="Asia/Karachi",
+        job_timeout_seconds=600.0,
+    )
+    app = web_api.create_app(services={"config": fake_cfg}, start_worker=False)
+    assert app is not None
+    assert captured["db_path"] is None
+    assert captured["db_url"] == "postgresql://exam:secret@rds.example.com:5432/examdb"
+
+    # Layer boundary check: web/api.py must not directly import core.scheduler_backtracking
+    api_source = (ROOT / "web" / "api.py").read_text(encoding="utf-8")
+    assert "core.scheduler_backtracking" not in api_source
+
+    # Verify _get_cached_sample_timetable delegates to jobs.solve_sample_timetable when present
+    called: list[float] = []
+    inputs, settings = jobs.load_sample_data()
+
+    def _fake_solve_sample(_inputs, _settings, time_limit_seconds: float = 10.0):
+        called.append(time_limit_seconds)
+        return []
+
+    monkeypatch.setattr(web_api, "_SAMPLE_TIMETABLE_CACHE", None)
+    monkeypatch.setattr(jobs, "solve_sample_timetable", _fake_solve_sample, raising=False)
+    result = web_api._get_cached_sample_timetable(inputs, settings)
+    assert result == []
+    assert called == [10.0]
+    monkeypatch.setattr(web_api, "_SAMPLE_TIMETABLE_CACHE", None)

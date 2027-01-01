@@ -81,16 +81,49 @@ def _get_cached_sample_timetable(inputs: ExamInputs, settings: Any) -> list[dict
         return [dict(item) for item in _SAMPLE_TIMETABLE_CACHE]
     with _SAMPLE_TIMETABLE_LOCK:
         if _SAMPLE_TIMETABLE_CACHE is None:
-            from core.scheduler_backtracking import solve_mrv_fc
-
-            tt_res = solve_mrv_fc(inputs, settings, time_limit_seconds=10.0)
-            _SAMPLE_TIMETABLE_CACHE = (
-                jobs.serialize_timetable(tt_res.plan) if tt_res.plan else []
-            )
+            solve_sample = getattr(jobs, "solve_sample_timetable", None)
+            if callable(solve_sample):
+                plan = solve_sample(inputs, settings, time_limit_seconds=10.0)
+            else:
+                tt_res = jobs.core_tt_bt.solve_mrv_fc(inputs, settings, time_limit_seconds=10.0)
+                plan = tt_res.plan or []
+            _SAMPLE_TIMETABLE_CACHE = jobs.serialize_timetable(plan) if plan else []
         return [dict(item) for item in _SAMPLE_TIMETABLE_CACHE]
 
 
-def _validate_gaps(gap_raw: Any, col_gap_raw: Any) -> Optional[JSONResponse]:
+def _parse_time_limit(
+    raw: Any,
+    cap_seconds: Optional[float] = None,
+) -> tuple[Optional[float], Optional[JSONResponse]]:
+    """Validate time_limit_seconds as a finite positive float and cap to cfg.job_timeout_seconds."""
+    if isinstance(raw, bool):
+        return None, JSONResponse(
+            {"error": "Time limit must be a positive number."},
+            status_code=400,
+        )
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None, JSONResponse(
+            {"error": "Time limit must be a positive number."},
+            status_code=400,
+        )
+    if not math.isfinite(val) or val <= 0.0:
+        return None, JSONResponse(
+            {"error": "Time limit must be a positive number."},
+            status_code=400,
+        )
+    if cap_seconds is not None:
+        val = min(val, float(cap_seconds))
+    return val, None
+
+
+def _validate_gaps(
+    gap_raw: Any,
+    col_gap_raw: Any,
+    *,
+    allow_zero_col_gap: bool = False,
+) -> Optional[JSONResponse]:
     try:
         gap_val = int(gap_raw)
     except (TypeError, ValueError):
@@ -103,16 +136,22 @@ def _validate_gaps(gap_raw: Any, col_gap_raw: Any) -> Optional[JSONResponse]:
             {"error": "Row gap must be between 0 and 5."},
             status_code=400,
         )
+    min_col_gap = 0 if allow_zero_col_gap else 1
+    col_err_msg = (
+        "Column gap must be between 0 and 5."
+        if allow_zero_col_gap
+        else "Column gap must be at least 1 (1–5)."
+    )
     try:
         col_gap_val = int(col_gap_raw)
     except (TypeError, ValueError):
         return JSONResponse(
-            {"error": "Column gap must be at least 1 (1–5)."},
+            {"error": col_err_msg},
             status_code=400,
         )
-    if col_gap_val < 1 or col_gap_val > 5:
+    if col_gap_val < min_col_gap or col_gap_val > 5:
         return JSONResponse(
-            {"error": "Column gap must be at least 1 (1–5)."},
+            {"error": col_err_msg},
             status_code=400,
         )
     return None
@@ -160,8 +199,15 @@ def _validate_preferences(alpha_raw: Any, beta_raw: Any) -> Optional[JSONRespons
 
 def _parse_web_settings(
     raw_settings: dict[str, Any],
+    *,
+    allow_zero_col_gap: bool = False,
 ) -> tuple[Optional[Any], Optional[JSONResponse]]:
-    err = _validate_gaps(raw_settings.get("gap", 0), raw_settings.get("col_gap", 1))
+    default_col_gap = 0 if allow_zero_col_gap else 1
+    err = _validate_gaps(
+        raw_settings.get("gap", 0),
+        raw_settings.get("col_gap", default_col_gap),
+        allow_zero_col_gap=allow_zero_col_gap,
+    )
     if err is not None:
         return None, err
     pref_err = _validate_preferences(
@@ -171,7 +217,7 @@ def _parse_web_settings(
         return None, pref_err
     normalized = dict(raw_settings)
     normalized.setdefault("gap", 0)
-    normalized.setdefault("col_gap", 1)
+    normalized.setdefault("col_gap", default_col_gap)
     normalized["alpha"] = float(int(round(float(normalized.get("alpha", 1.0)))))
     normalized["beta"] = round(float(normalized.get("beta", 1.0)) * 2.0) / 2.0
     return jobs.deserialize_settings(normalized), None
@@ -700,8 +746,46 @@ def create_app(
     svc = services or jobs.ensure_local_services(config=config, start_worker=start_worker)
     cfg: AppConfig = svc["config"]
     max_bytes = int(cfg.max_upload_mb) * 1024 * 1024
-    session_store = WebSessionStore(cfg.db_path)
+    cloud_db_url = str(getattr(cfg, "cloud_db_url", "") or "").strip()
+    if cfg.mode == "cloud" and cloud_db_url:
+        session_store = WebSessionStore(db_url=cloud_db_url)
+    else:
+        session_store = WebSessionStore(cfg.db_path)
     public_demo = is_public_demo_mode()
+
+    def _load_stored_run(
+        request: Request,
+        run_id_raw: Any,
+        expected_tool: str,
+    ) -> tuple[
+        Optional[dict[str, Any]],
+        Optional[dict[str, Any]],
+        Optional[dict[str, Any]],
+        Optional[JSONResponse],
+    ]:
+        rid = str(run_id_raw or "").strip()
+        if not rid:
+            return None, None, None, None
+        if public_demo and not session_store.owns_run(rid, _session_id_from_request(request)):
+            return (
+                None,
+                None,
+                None,
+                JSONResponse({"error": "Run not found in your browser session."}, status_code=404),
+            )
+        job = jobs.get_run_job_payload(rid, services=svc)
+        if job is None:
+            return None, None, None, JSONResponse({"error": "Run not found."}, status_code=404)
+        if str(job.get("tool") or "") != expected_tool:
+            return (
+                None,
+                None,
+                None,
+                JSONResponse({"error": f"Run {rid} is not a {expected_tool} run."}, status_code=400),
+            )
+        payload = job.get("payload") or {}
+        snap = jobs.get_run_plan_snapshot(rid, services=svc)
+        return job, payload, snap, None
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -1036,8 +1120,13 @@ def create_app(
         settings, err = _parse_web_settings(body["settings"])
         if err is not None:
             return err
+        time_limit, tl_err = _parse_time_limit(
+            body.get("time_limit_seconds", 60.0),
+            cap_seconds=float(cfg.job_timeout_seconds),
+        )
+        if tl_err is not None or time_limit is None:
+            return tl_err or JSONResponse({"error": "Invalid time limit."}, status_code=400)
         items = jobs.check_timetable_readiness(inputs, settings, services=svc)
-        time_limit = float(body.get("time_limit_seconds", 60.0))
         rec_code, rec_reason = jobs.recommend_timetable_method(inputs, settings, time_limit)
         return JSONResponse(
             {
@@ -1095,8 +1184,13 @@ def create_app(
         settings, err = _parse_web_settings(body["settings"])
         if err is not None:
             return err
+        time_limit, tl_err = _parse_time_limit(
+            body.get("time_limit_seconds", 60.0),
+            cap_seconds=float(cfg.job_timeout_seconds),
+        )
+        if tl_err is not None or time_limit is None:
+            return tl_err or JSONResponse({"error": "Invalid time limit."}, status_code=400)
         method = str(body.get("method", "auto"))
-        time_limit = float(body.get("time_limit_seconds", 60.0))
         seed = int(body.get("seed", 42))
         run_id = jobs.submit_timetable_job(
             inputs=inputs,
@@ -1111,21 +1205,85 @@ def create_app(
 
     async def api_tt_evaluate(request: Request) -> JSONResponse:
         body = await request.json()
-        inputs = jobs.deserialize_inputs(body["inputs"])
-        settings, err = _parse_web_settings(body["settings"])
+        run_id = str(body.get("run_id") or "").strip() or None
+        _job, stored_payload, snap, load_err = _load_stored_run(request, run_id, "timetable")
+        if load_err is not None:
+            return load_err
+
+        raw_inputs = (
+            body["inputs"]
+            if body.get("inputs") is not None
+            else (stored_payload.get("inputs") if stored_payload else None)
+        )
+        raw_settings = (
+            body["settings"]
+            if body.get("settings") is not None
+            else (stored_payload.get("settings") if stored_payload else None)
+        )
+        raw_timetable = (
+            body["timetable"]
+            if body.get("timetable") is not None
+            else (snap.get("plan") if snap else None)
+        )
+        if raw_inputs is None or raw_settings is None or raw_timetable is None:
+            return JSONResponse(
+                {"error": "Missing inputs, settings, or timetable for evaluation."},
+                status_code=400,
+            )
+
+        inputs = jobs.deserialize_inputs(raw_inputs)
+        settings, err = _parse_web_settings(raw_settings, allow_zero_col_gap=bool(run_id))
         if err is not None:
             return err
-        timetable = jobs.deserialize_timetable(body["timetable"])
+        timetable = jobs.deserialize_timetable(raw_timetable)
         skipped = [str(c) for c in body.get("skipped", [])]
-        return JSONResponse(_evaluate_timetable_state(inputs, settings, timetable, skipped))
+        cached_allocs = (
+            snap.get("allocations")
+            if snap
+            and body.get("timetable") is None
+            and body.get("settings") is None
+            and not skipped
+            else None
+        )
+        return JSONResponse(
+            _evaluate_timetable_state(
+                inputs, settings, timetable, skipped, allocations=cached_allocs
+            )
+        )
 
     async def api_tt_move(request: Request) -> JSONResponse:
         body = await request.json()
-        inputs = jobs.deserialize_inputs(body["inputs"])
-        settings, err = _parse_web_settings(body["settings"])
+        run_id = str(body.get("run_id") or "").strip() or None
+        _job, stored_payload, snap, load_err = _load_stored_run(request, run_id, "timetable")
+        if load_err is not None:
+            return load_err
+
+        raw_inputs = (
+            body["inputs"]
+            if body.get("inputs") is not None
+            else (stored_payload.get("inputs") if stored_payload else None)
+        )
+        raw_settings = (
+            body["settings"]
+            if body.get("settings") is not None
+            else (stored_payload.get("settings") if stored_payload else None)
+        )
+        raw_timetable = (
+            body["timetable"]
+            if body.get("timetable") is not None
+            else (snap.get("plan") if snap else None)
+        )
+        if raw_inputs is None or raw_settings is None or raw_timetable is None:
+            return JSONResponse(
+                {"error": "Missing inputs, settings, or timetable for move."},
+                status_code=400,
+            )
+
+        inputs = jobs.deserialize_inputs(raw_inputs)
+        settings, err = _parse_web_settings(raw_settings, allow_zero_col_gap=bool(run_id))
         if err is not None:
             return err
-        timetable = jobs.deserialize_timetable(body["timetable"])
+        timetable = jobs.deserialize_timetable(raw_timetable)
         skipped = [str(c) for c in body.get("skipped", [])]
         course_code = str(body["course_code"])
         raw_choice = body["choice"]
@@ -1148,14 +1306,48 @@ def create_app(
     async def api_tt_export(request: Request) -> Response:
         fmt = request.path_params["fmt"]
         body = await request.json()
-        inputs = jobs.deserialize_inputs(body["inputs"])
-        settings, err = _parse_web_settings(body["settings"])
+        run_id = str(body.get("run_id") or "").strip() or None
+        job, stored_payload, snap, load_err = _load_stored_run(request, run_id, "timetable")
+        if load_err is not None:
+            return load_err
+
+        raw_inputs = (
+            body["inputs"]
+            if body.get("inputs") is not None
+            else (stored_payload.get("inputs") if stored_payload else None)
+        )
+        raw_settings = (
+            body["settings"]
+            if body.get("settings") is not None
+            else (stored_payload.get("settings") if stored_payload else None)
+        )
+        raw_timetable = (
+            body["timetable"]
+            if body.get("timetable") is not None
+            else (snap.get("plan") if snap else None)
+        )
+        if raw_inputs is None or raw_settings is None or raw_timetable is None:
+            return JSONResponse(
+                {"error": "Missing inputs, settings, or timetable for export."},
+                status_code=400,
+            )
+
+        inputs = jobs.deserialize_inputs(raw_inputs)
+        settings, err = _parse_web_settings(raw_settings, allow_zero_col_gap=bool(run_id))
         if err is not None:
             return err
-        timetable = jobs.deserialize_timetable(body["timetable"])
+        timetable = jobs.deserialize_timetable(raw_timetable)
         skipped = [str(c) for c in body.get("skipped", [])]
-        method = str(body.get("method", "mrv_fc"))
-        duration_seconds = float(body.get("duration_seconds", 0.0))
+        method = str(
+            body["method"]
+            if body.get("method") is not None
+            else (job.get("method") if job else "mrv_fc")
+        )
+        duration_seconds = float(
+            body["duration_seconds"]
+            if body.get("duration_seconds") is not None
+            else (job.get("duration_seconds") or 0.0 if job else 0.0)
+        )
 
         clashes = jobs.find_timetable_clashes(inputs, settings, timetable, skipped)
         violations = (
@@ -1168,7 +1360,17 @@ def create_app(
             )
 
         run_date = _today_in_tz(cfg)
-        allocations = jobs.compute_timetable_room_allocations(inputs, settings, timetable)
+        if (
+            snap
+            and body.get("timetable") is None
+            and body.get("settings") is None
+            and not skipped
+            and isinstance(snap.get("allocations"), dict)
+            and "by_course" in snap["allocations"]
+        ):
+            allocations = snap["allocations"]
+        else:
+            allocations = jobs.compute_timetable_room_allocations(inputs, settings, timetable)
         if fmt == "schedule_xlsx":
             data = jobs.export_timetable_schedule_xlsx(
                 timetable, skipped, inputs=inputs, allocations=allocations
@@ -1452,6 +1654,12 @@ def create_app(
         gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
         if gap_err is not None:
             return gap_err
+        time_limit, tl_err = _parse_time_limit(
+            body.get("time_limit_seconds", 60.0),
+            cap_seconds=float(cfg.job_timeout_seconds),
+        )
+        if tl_err is not None or time_limit is None:
+            return tl_err or JSONResponse({"error": "Invalid time limit."}, status_code=400)
         timetable = jobs.deserialize_timetable(body["timetable"])
         campus = _deserialize_campus(body["campus"])
         people = _deserialize_people(body["people"])
@@ -1459,7 +1667,6 @@ def create_app(
         col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
         source = str(body.get("source", "upload"))
-        time_limit = float(body.get("time_limit_seconds", 60.0))
 
         inputs, run_tt = _build_seating_inputs(
             timetable, campus, people, courses_meta=body.get("courses")
@@ -1499,13 +1706,18 @@ def create_app(
         gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
         if gap_err is not None:
             return gap_err
+        time_limit, tl_err = _parse_time_limit(
+            body.get("time_limit_seconds", 60.0),
+            cap_seconds=float(cfg.job_timeout_seconds),
+        )
+        if tl_err is not None or time_limit is None:
+            return tl_err or JSONResponse({"error": "Invalid time limit."}, status_code=400)
         inputs = jobs.deserialize_inputs(body["inputs"])
         run_timetable = jobs.deserialize_timetable(body["run_timetable"])
         method = str(body.get("method", "auto"))
         gap = int(body.get("gap", 0))
         col_gap = int(body.get("col_gap", 1))
         max_c = int(body.get("max_courses_per_room", 2))
-        time_limit = float(body.get("time_limit_seconds", 60.0))
         seed = int(body.get("seed", 42))
 
         run_id = jobs.submit_seating_job(
@@ -1524,15 +1736,60 @@ def create_app(
 
     async def api_se_evaluate(request: Request) -> JSONResponse:
         body = await request.json()
-        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        run_id = str(body.get("run_id") or "").strip() or None
+        _job, stored_payload, snap, load_err = _load_stored_run(request, run_id, "seating")
+        if load_err is not None:
+            return load_err
+
+        raw_gap = (
+            body["gap"]
+            if body.get("gap") is not None
+            else (stored_payload.get("gap", 0) if stored_payload else 0)
+        )
+        raw_col_gap = (
+            body["col_gap"]
+            if body.get("col_gap") is not None
+            else (stored_payload.get("col_gap", 0) if stored_payload else 1)
+        )
+        gap_err = _validate_gaps(raw_gap, raw_col_gap, allow_zero_col_gap=bool(run_id))
         if gap_err is not None:
             return gap_err
-        inputs = jobs.deserialize_inputs(body["inputs"])
-        run_timetable = jobs.deserialize_timetable(body["run_timetable"])
-        assignments = jobs.deserialize_seating(body["assignments"])
-        gap = int(body.get("gap", 0))
-        col_gap = int(body.get("col_gap", 1))
-        max_c = int(body.get("max_courses_per_room", 2))
+
+        raw_inputs = (
+            body["inputs"]
+            if body.get("inputs") is not None
+            else (stored_payload.get("inputs") if stored_payload else None)
+        )
+        raw_run_tt = (
+            body["run_timetable"]
+            if body.get("run_timetable") is not None
+            else (
+                snap.get("timetable")
+                if snap and snap.get("timetable") is not None
+                else (stored_payload.get("timetable") if stored_payload else None)
+            )
+        )
+        raw_assignments = (
+            body["assignments"]
+            if body.get("assignments") is not None
+            else (snap.get("plan") if snap else None)
+        )
+        if raw_inputs is None or raw_run_tt is None or raw_assignments is None:
+            return JSONResponse(
+                {"error": "Missing inputs, run_timetable, or assignments for evaluation."},
+                status_code=400,
+            )
+
+        inputs = jobs.deserialize_inputs(raw_inputs)
+        run_timetable = jobs.deserialize_timetable(raw_run_tt)
+        assignments = jobs.deserialize_seating(raw_assignments)
+        gap = int(raw_gap)
+        col_gap = int(raw_col_gap)
+        max_c = int(
+            body["max_courses_per_room"]
+            if body.get("max_courses_per_room") is not None
+            else (stored_payload.get("max_courses_per_room", 2) if stored_payload else 2)
+        )
         return JSONResponse(
             _evaluate_seating_state(
                 inputs, run_timetable, assignments, gap, max_c, col_gap=col_gap
@@ -1542,17 +1799,70 @@ def create_app(
     async def api_se_export(request: Request) -> Response:
         fmt = request.path_params["fmt"]
         body = await request.json()
-        gap_err = _validate_gaps(body.get("gap", 0), body.get("col_gap", 1))
+        run_id = str(body.get("run_id") or "").strip() or None
+        job, stored_payload, snap, load_err = _load_stored_run(request, run_id, "seating")
+        if load_err is not None:
+            return load_err
+
+        raw_gap = (
+            body["gap"]
+            if body.get("gap") is not None
+            else (stored_payload.get("gap", 0) if stored_payload else 0)
+        )
+        raw_col_gap = (
+            body["col_gap"]
+            if body.get("col_gap") is not None
+            else (stored_payload.get("col_gap", 0) if stored_payload else 1)
+        )
+        gap_err = _validate_gaps(raw_gap, raw_col_gap, allow_zero_col_gap=bool(run_id))
         if gap_err is not None:
             return gap_err
-        inputs = jobs.deserialize_inputs(body["inputs"])
-        run_timetable = jobs.deserialize_timetable(body["run_timetable"])
-        assignments = jobs.deserialize_seating(body["assignments"])
-        gap = int(body.get("gap", 0))
-        col_gap = int(body.get("col_gap", 1))
-        max_c = int(body.get("max_courses_per_room", 2))
-        method = str(body.get("method", "mrv_fc"))
-        duration_seconds = float(body.get("duration_seconds", 0.0))
+
+        raw_inputs = (
+            body["inputs"]
+            if body.get("inputs") is not None
+            else (stored_payload.get("inputs") if stored_payload else None)
+        )
+        raw_run_tt = (
+            body["run_timetable"]
+            if body.get("run_timetable") is not None
+            else (
+                snap.get("timetable")
+                if snap and snap.get("timetable") is not None
+                else (stored_payload.get("timetable") if stored_payload else None)
+            )
+        )
+        raw_assignments = (
+            body["assignments"]
+            if body.get("assignments") is not None
+            else (snap.get("plan") if snap else None)
+        )
+        if raw_inputs is None or raw_run_tt is None or raw_assignments is None:
+            return JSONResponse(
+                {"error": "Missing inputs, run_timetable, or assignments for export."},
+                status_code=400,
+            )
+
+        inputs = jobs.deserialize_inputs(raw_inputs)
+        run_timetable = jobs.deserialize_timetable(raw_run_tt)
+        assignments = jobs.deserialize_seating(raw_assignments)
+        gap = int(raw_gap)
+        col_gap = int(raw_col_gap)
+        max_c = int(
+            body["max_courses_per_room"]
+            if body.get("max_courses_per_room") is not None
+            else (stored_payload.get("max_courses_per_room", 2) if stored_payload else 2)
+        )
+        method = str(
+            body["method"]
+            if body.get("method") is not None
+            else (job.get("method") if job else "mrv_fc")
+        )
+        duration_seconds = float(
+            body["duration_seconds"]
+            if body.get("duration_seconds") is not None
+            else (job.get("duration_seconds") or 0.0 if job else 0.0)
+        )
 
         violations = jobs.verify_seating_assignments(
             inputs,
@@ -1602,6 +1912,8 @@ def create_app(
 
     async def api_get_job(request: Request) -> JSONResponse:
         run_id = request.path_params["run_id"]
+        if public_demo and not session_store.owns_run(run_id, _session_id_from_request(request)):
+            return JSONResponse({"error": "Job not found in your browser session."}, status_code=404)
         job = jobs.get_job(run_id, services=svc)
         if job is None:
             return JSONResponse({"error": "Job not found."}, status_code=404)
@@ -1643,7 +1955,7 @@ def create_app(
                 )
                 seats = jobs.deserialize_seating(snap["plan"])
                 gap = int(payload.get("gap", 1))
-                col_gap = int(payload.get("col_gap", 1))
+                col_gap = int(payload.get("col_gap", 0))
                 max_c = int(payload.get("max_courses_per_room", 2))
                 out["evaluated"] = _evaluate_seating_state(
                     inputs, run_tt, seats, gap, max_c, col_gap=col_gap

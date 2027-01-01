@@ -1581,16 +1581,22 @@ function attachSeatingHandlers(container) {
     se.editedKeys.add(key);
 
     try {
+      const evalPayload = se.activeRunId
+        ? {
+            run_id: se.activeRunId,
+            assignments: se.assignments,
+          }
+        : {
+            inputs: se.inputs,
+            run_timetable: se.runTimetable,
+            assignments: se.assignments,
+            gap: Number(se.gap),
+            col_gap: Math.max(1, Number(se.colGap)),
+            max_courses_per_room: se.maxCoursesPerRoom,
+          };
       const evaluated = await apiJson('/api/seating/evaluate', {
         method: 'POST',
-        body: JSON.stringify({
-          inputs: se.inputs,
-          run_timetable: se.runTimetable,
-          assignments: se.assignments,
-          gap: Number(se.gap),
-          col_gap: Math.max(1, Number(se.colGap)),
-          max_courses_per_room: se.maxCoursesPerRoom,
-        }),
+        body: JSON.stringify(evalPayload),
       });
       se.assignments = evaluated.assignments;
       se.verified = Boolean(evaluated.verified);
@@ -1620,16 +1626,19 @@ function attachSeatingHandlers(container) {
     se.assignments = structuredClone(se.originalAssignments);
     se.editedKeys = new Set();
     try {
+      const resetPayload = se.activeRunId
+        ? { run_id: se.activeRunId }
+        : {
+            inputs: se.inputs,
+            run_timetable: se.runTimetable,
+            assignments: se.assignments,
+            gap: Number(se.gap),
+            col_gap: Math.max(1, Number(se.colGap)),
+            max_courses_per_room: se.maxCoursesPerRoom,
+          };
       const evaluated = await apiJson('/api/seating/evaluate', {
         method: 'POST',
-        body: JSON.stringify({
-          inputs: se.inputs,
-          run_timetable: se.runTimetable,
-          assignments: se.assignments,
-          gap: Number(se.gap),
-          col_gap: Math.max(1, Number(se.colGap)),
-          max_courses_per_room: se.maxCoursesPerRoom,
-        }),
+        body: JSON.stringify(resetPayload),
       });
       se.assignments = evaluated.assignments;
       se.verified = Boolean(evaluated.verified);
@@ -1653,9 +1662,19 @@ function attachSeatingHandlers(container) {
       const fmt = btn.getAttribute('data-fmt');
       const name = btn.getAttribute('data-name');
       try {
-        await downloadFilePost(
-          `/api/seating/export/${encodeURIComponent(fmt)}`,
-          {
+        const isModified = Boolean(se.editedKeys && se.editedKeys.size > 0);
+        let exportPayload;
+        if (se.activeRunId) {
+          exportPayload = {
+            run_id: se.activeRunId,
+            method: se.resultMeta?.method || 'mrv_fc',
+            duration_seconds: se.resultMeta?.duration_seconds || 0,
+          };
+          if (isModified) {
+            exportPayload.assignments = se.assignments;
+          }
+        } else {
+          exportPayload = {
             inputs: se.inputs,
             run_timetable: se.runTimetable,
             assignments: se.assignments,
@@ -1664,7 +1683,11 @@ function attachSeatingHandlers(container) {
             max_courses_per_room: se.maxCoursesPerRoom,
             method: se.resultMeta?.method || 'mrv_fc',
             duration_seconds: se.resultMeta?.duration_seconds || 0,
-          },
+          };
+        }
+        await downloadFilePost(
+          `/api/seating/export/${encodeURIComponent(fmt)}`,
+          exportPayload,
           name
         );
       } catch (err) {

@@ -1406,6 +1406,8 @@ function attachStepHandlers(container) {
             return;
           }
           clearDropzones(['tt-upload-file']);
+          tt.activeRunId = null;
+          tt.job = null;
           tt.timetable = res.timetable;
           tt.originalTimetable = structuredClone(res.timetable);
           tt.skipped = res.skipped || [];
@@ -1535,16 +1537,25 @@ function attachStepHandlers(container) {
 
   const applyMove = async (courseCode, choice) => {
     try {
+      const movePayload = tt.activeRunId
+        ? {
+            run_id: tt.activeRunId,
+            timetable: tt.timetable,
+            skipped: tt.skipped,
+            course_code: courseCode,
+            choice,
+          }
+        : {
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            timetable: tt.timetable,
+            skipped: tt.skipped,
+            course_code: courseCode,
+            choice,
+          };
       const res = await apiJson('/api/timetable/move', {
         method: 'POST',
-        body: JSON.stringify({
-          inputs: tt.inputs,
-          settings: currentSettingsPayload(),
-          timetable: tt.timetable,
-          skipped: tt.skipped,
-          course_code: courseCode,
-          choice,
-        }),
+        body: JSON.stringify(movePayload),
       });
       if (!tt.originalTimetable) tt.originalTimetable = structuredClone(tt.timetable);
       tt.timetable = res.timetable;
@@ -1611,14 +1622,20 @@ function attachStepHandlers(container) {
     tt.skipped = [];
     tt.fixedCount = 0;
     try {
+      const evalPayload = tt.activeRunId
+        ? {
+            run_id: tt.activeRunId,
+            skipped: [],
+          }
+        : {
+            inputs: tt.inputs,
+            settings: currentSettingsPayload(),
+            timetable: tt.timetable,
+            skipped: [],
+          };
       const res = await apiJson('/api/timetable/evaluate', {
         method: 'POST',
-        body: JSON.stringify({
-          inputs: tt.inputs,
-          settings: currentSettingsPayload(),
-          timetable: tt.timetable,
-          skipped: [],
-        }),
+        body: JSON.stringify(evalPayload),
       });
       tt.timetable = res.timetable || tt.timetable;
       tt.clashes = res.clashes || [];
@@ -1648,16 +1665,34 @@ function attachStepHandlers(container) {
       const fmt = btn.getAttribute('data-fmt');
       const name = btn.getAttribute('data-name');
       try {
-        await downloadFilePost(
-          `/api/timetable/export/${encodeURIComponent(fmt)}`,
-          {
+        const isModified =
+          (tt.skipped && tt.skipped.length > 0) ||
+          (tt.timetable || []).some((e) => e.pinned) ||
+          tt.fixedCount > 0;
+        let exportPayload;
+        if (tt.activeRunId) {
+          exportPayload = {
+            run_id: tt.activeRunId,
+            skipped: tt.skipped,
+            method: tt.resultMeta?.method || 'mrv_fc',
+            duration_seconds: tt.resultMeta?.duration_seconds || 0,
+          };
+          if (isModified) {
+            exportPayload.timetable = tt.timetable;
+          }
+        } else {
+          exportPayload = {
             inputs: tt.inputs,
             settings: currentSettingsPayload(),
             timetable: tt.timetable,
             skipped: tt.skipped,
             method: tt.resultMeta?.method || 'mrv_fc',
             duration_seconds: tt.resultMeta?.duration_seconds || 0,
-          },
+          };
+        }
+        await downloadFilePost(
+          `/api/timetable/export/${encodeURIComponent(fmt)}`,
+          exportPayload,
           name
         );
       } catch (err) {
