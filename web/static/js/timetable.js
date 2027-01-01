@@ -316,7 +316,7 @@ function renderStep3Courses() {
           <input class="input input-sm tt-course-teacher" type="text" placeholder="e.g. Dr. Nadia Khan" value="${esc(c.teacher_name || '')}">
         </td>
         <td>
-          <input class="input input-sm tt-course-dur" type="number" min="1" max="600" step="5" value="${esc(c.duration_minutes)}">
+          <input class="input input-sm tt-course-dur" type="number" min="1" max="600" step="1" value="${esc(c.duration_minutes)}">
         </td>
         <td style="width:90px;">
           <button type="button" class="btn btn-outline btn-sm tt-del-course-btn" data-row="${idx}">Remove</button>
